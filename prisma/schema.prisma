@@ -196,3 +196,33 @@ model NewsletterSubscriber {
 
   @@map("newsletter_subscribers")
 }
+
+// -------------------------------------------------------------------------------
+//  Ward Agent Registrations
+// -------------------------------------------------------------------------------
+
+model WardAgent {
+  id                 String             @id @default(cuid())
+  agentId            String             @unique // NFSG-WARD/2026/XXXX
+  verificationCode   String             @unique
+
+  fullName           String
+  phoneNumber        String
+  email              String
+  nin                String
+  appointmentSlipRef String
+  state              String
+  lgaJurisdiction    String
+  ward               String?
+
+  status             RegistrationStatus @default(PENDING)
+  adminNote          String?
+
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@index([phoneNumber])
+  @@index([verificationCode])
+  @@index([status])
+  @@map("ward_agents")
+}

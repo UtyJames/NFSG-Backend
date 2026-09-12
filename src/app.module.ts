@@ -9,6 +9,7 @@ import { FarmersModule } from './farmers/farmers.module';
 import { SuppliersModule } from './suppliers/suppliers.module';
 import { DistributorsModule } from './distributors/distributors.module';
 import { LgaCoordinatorsModule } from './lga-coordinators/lga-coordinators.module';
+import { WardAgentsModule } from './ward-agents/ward-agents.module';
 import { AdminModule } from './admin/admin.module';
 import { PublicModule } from './public/public.module';
 import { AppController } from './app.controller';
@@ -25,6 +26,7 @@ import { AppController } from './app.controller';
     SuppliersModule,
     DistributorsModule,
     LgaCoordinatorsModule,
+    WardAgentsModule,
     AdminModule,
     PublicModule,
   ],

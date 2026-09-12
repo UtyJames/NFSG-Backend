@@ -10,7 +10,7 @@ export class MailService {
 
   constructor(private config: ConfigService) {
     this.resend = new Resend(config.getOrThrow('RESEND_API_KEY'));
-    this.from = config.get('RESEND_FROM_EMAIL') || 'NFSG Platform <noreply@nfsg.org>';
+    this.from = config.get('RESEND_FROM_EMAIL') || 'NFSG Platform <admin@farmerssupportgroup.com>';
   }
 
   private getBaseUrls() {
@@ -453,6 +453,93 @@ export class MailService {
 
   // ─── 5. Admin User Invitation / Welcome ────────────────────────────────────
 
+  
+  // ═══════ 4b. Ward Agent Registration ══════════════════════════
+
+  async sendWardAgentRegistrationSuccess(data: {
+    email: string;
+    fullName?: string;
+    name?: string;
+    registrationId?: string;
+    agentId?: string;
+    verificationCode?: string;
+    state?: string;
+    lga?: string;
+    lgaJurisdiction?: string;
+    [key: string]: any;
+  }) {
+    const { frontendUrl, logoUrl } = this.getBaseUrls();
+    const statusUrl = `${frontendUrl}/status`;
+    const fullName = data.fullName || data.name || 'Ward Agent';
+    const regId = data.registrationId || data.agentId || 'NFSG-WARD';
+    const lga = data.lga || data.lgaJurisdiction || '';
+    const location = [lga ? `${lga} LGA` : '', data.state ? `${data.state} State` : ''].filter(Boolean).join(', ') || 'Nigeria';
+
+    await this.sendMail({
+      to: data.email,
+      subject: `🌿 NFSG Ward Agent Application Received — ${regId}`,
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1.0">
+          <title>Ward Agent Registration Confirmation</title>
+        </head>
+        <body style="margin: 0; padding: 0; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+          <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f1f5f9; padding: 40px 20px;">
+            <tr>
+              <td align="center">
+                <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 600px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);">
+                  <tr>
+                    <td style="background: linear-gradient(135deg, #166534 0%, #15803d 100%); padding: 32px 40px; text-align: center;">
+                      <img src="${logoUrl}" alt="NFSG Logo" width="64" height="64" style="margin-bottom: 16px; border-radius: 50%; background: #ffffff; padding: 4px;">
+                      <h1 style="margin: 0; color: #ffffff; font-size: 24px; font-weight: 800; letter-spacing: -0.025em;">Ward Agent Application Received</h1>
+                      <p style="margin: 8px 0 0 0; color: #dcfce7; font-size: 15px;">Nigeria Farmers Support Group (NFSG)</p>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding: 40px;">
+                      <p style="margin: 0 0 16px 0; font-size: 16px; line-height: 1.5; color: #1e293b;">
+                        Dear <strong>${fullName}</strong>,
+                      </p>
+                      <p style="margin: 0 0 24px 0; font-size: 15px; line-height: 1.6; color: #475569;">
+                        Your application to serve as an NFSG Ward Agent has been received. Our compliance team is verifying your appointment credentials.
+                      </p>
+                      <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; margin-bottom: 28px; padding: 20px;">
+                        <tr>
+                          <td style="padding: 6px 0; font-size: 13px; color: #64748b; font-weight: 600; text-transform: uppercase;">Agent ID</td>
+                          <td style="padding: 6px 0; font-size: 15px; color: #166534; font-weight: 800; font-family: monospace;">${regId}</td>
+                        </tr>
+                        <tr>
+                          <td style="padding: 6px 0; font-size: 13px; color: #64748b; font-weight: 600; text-transform: uppercase;">Jurisdiction</td>
+                          <td style="padding: 6px 0; font-size: 14px; color: #1e293b; font-weight: 600;">${location}</td>
+                        </tr>
+                        <tr>
+                          <td style="padding: 6px 0; font-size: 13px; color: #64748b; font-weight: 600; text-transform: uppercase;">Status</td>
+                          <td style="padding: 6px 0; font-size: 14px; color: #d97706; font-weight: 700;">PENDING REVIEW</td>
+                        </tr>
+                      </table>
+                      <table width="100%" cellpadding="0" cellspacing="0">
+                        <tr>
+                          <td align="center" style="padding-bottom: 24px;">
+                            <a href="${statusUrl}" style="display: inline-block; background-color: #166534; color: #ffffff; font-size: 15px; font-weight: 700; text-decoration: none; padding: 14px 32px; border-radius: 10px;">Check Application Status</a>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  ${this.getEmailFooterHtml()}
+                </table>
+              </td>
+            </tr>
+          </table>
+        </body>
+        </html>
+      `,
+    });
+  }
+
   async sendAdminWelcome(data: {
     email: string;
     fullName?: string;
@@ -670,3 +757,4 @@ export class MailService {
     }
   }
 }
+

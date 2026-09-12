@@ -23,7 +23,7 @@ export class AdminController {
   }
 
   @Get('registrations')
-  @ApiOperation({ summary: 'List and filter all registrations (farmers, suppliers, distributors, lga-coordinators)' })
+  @ApiOperation({ summary: 'List and filter all registrations (farmers, suppliers, distributors, lga-coordinators, ward-agents)' })
   listRegistrations(@Query() query: RegistrationsFilterDto) {
     return this.adminService.listRegistrations(query);
   }
@@ -31,7 +31,7 @@ export class AdminController {
   @Get('registrations/:type/:id')
   @ApiOperation({ summary: 'Get specific registration details by type and ID' })
   getRegistration(
-    @Param('type') type: 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator',
+    @Param('type') type: 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent',
     @Param('id') id: string,
   ) {
     return this.adminService.getRegistration(type, id);
@@ -40,7 +40,7 @@ export class AdminController {
   @Patch('registrations/:type/:id')
   @ApiOperation({ summary: 'Update registration details (Super Admin)' })
   updateRegistration(
-    @Param('type') type: 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator',
+    @Param('type') type: 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent',
     @Param('id') id: string,
     @Body() body: Record<string, any>,
   ) {
@@ -50,7 +50,7 @@ export class AdminController {
   @Patch('registrations/:type/:id/status')
   @ApiOperation({ summary: 'Update registration status (approve, reject, flag)' })
   updateStatus(
-    @Param('type') type: 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator',
+    @Param('type') type: 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent',
     @Param('id') id: string,
     @Body() body: UpdateStatusDto,
   ) {

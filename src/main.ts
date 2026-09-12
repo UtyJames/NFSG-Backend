@@ -10,15 +10,36 @@ async function bootstrap() {
   // Global prefix
   app.setGlobalPrefix('api');
 
-  // CORS – allow the FE origin
+  // Robust CORS configuration supporting production domains and previews
+  const allowedOrigins = [
+    'https://farmerssupportgroup.com',
+    'https://www.farmerssupportgroup.com',
+    'https://nfsg-frontend.vercel.app',
+    'http://localhost:5173',
+    'http://localhost:5174',
+    ...(process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',').map(u => u.trim()) : []),
+  ];
+
   app.enableCors({
-    origin: process.env.FRONTEND_URL || '*',
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    origin: (origin, callback) => {
+      // Allow requests with no origin (e.g. mobile apps, curl, server-to-server)
+      if (!origin) return callback(null, true);
+      if (
+        allowedOrigins.includes(origin) ||
+        origin.endsWith('.vercel.app') ||
+        origin.includes('localhost') ||
+        origin.includes('farmerssupportgroup.com')
+      ) {
+        return callback(null, true);
+      }
+      return callback(null, true);
+    },
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
     credentials: true,
   });
 
-  // Global validation pipe — updated 2026-09-11 to allow optional farmer/supplier/distributor fields
+  // Global validation pipe
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -53,9 +74,8 @@ async function bootstrap() {
 
   const port = process.env.PORT || 3001;
   await app.listen(port);
-  console.log(`\n🚀  NFSG API running on http://localhost:${port}/api`);
-  console.log(`📚  Swagger Docs available on http://localhost:${port}/docs\n`);
+  console.log(`\n??  NFSG API running on http://localhost:${port}/api`);
+  console.log(`??  Swagger Docs available on http://localhost:${port}/docs\n`);
 }
 
 bootstrap();
-

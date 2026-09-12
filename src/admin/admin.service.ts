@@ -8,7 +8,7 @@ import { MailService } from '../mail/mail.service';
 import { RegistrationsFilterDto, UpdateStatusDto } from './dto/admin.dto';
 import { RegistrationStatus } from '@prisma/client';
 
-type RegistrationType = 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator';
+type RegistrationType = 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent';
 
 @Injectable()
 export class AdminService {
@@ -17,14 +17,15 @@ export class AdminService {
     private mail: MailService,
   ) {}
 
-  // ── Dashboard Metrics ────────────────────────────────────────────────────────
+  // ------- Dashboard Metrics -----------------------------------------------
 
   async getDashboardStats() {
-    const [farmers, suppliers, distributors, lgaCoordinators] = await Promise.all([
+    const [farmers, suppliers, distributors, lgaCoordinators, wardAgents] = await Promise.all([
       this.prisma.farmer.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.supplier.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.distributor.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.lgaCoordinator.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.wardAgent.groupBy({ by: ['status'], _count: { _all: true } }),
     ]);
 
     const toMap = (groups: { status: RegistrationStatus; _count: { _all: number } }[]) => ({
@@ -39,10 +40,11 @@ export class AdminService {
       suppliers: toMap(suppliers),
       distributors: toMap(distributors),
       lgaCoordinators: toMap(lgaCoordinators),
+      wardAgents: toMap(wardAgents),
     };
   }
 
-  // ── List All Registrations (paginated + filtered) ─────────────────────────────
+  // ------- List All Registrations (paginated + filtered) -------------------
 
   async listRegistrations(filter: RegistrationsFilterDto) {
     const page = filter.page ?? 1;
@@ -51,7 +53,7 @@ export class AdminService {
 
     const types: RegistrationType[] = filter.type
       ? [filter.type]
-      : ['farmer', 'supplier', 'distributor', 'lga-coordinator'];
+      : ['farmer', 'supplier', 'distributor', 'lga-coordinator', 'ward-agent'];
 
     const results: unknown[] = [];
 
@@ -123,23 +125,40 @@ export class AdminService {
       }
       case 'lga-coordinator': {
         if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
-        if (filter.lga) where.lgaJurisdiction = { contains: filter.lga, mode: 'insensitive' };
+        if (filter.lga) where.lgaJurisdiction = { equals: filter.lga, mode: 'insensitive' };
         if (filter.search) {
           where.OR = [
             { fullName: { contains: filter.search, mode: 'insensitive' } },
             { coordinatorId: { contains: filter.search, mode: 'insensitive' } },
             { phoneNumber: { contains: filter.search } },
+            { nin: { contains: filter.search } },
           ];
         }
         return this.prisma.lgaCoordinator.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
       }
+      case 'ward-agent': {
+        if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
+        if (filter.lga) where.lgaJurisdiction = { equals: filter.lga, mode: 'insensitive' };
+        if (filter.search) {
+          where.OR = [
+            { fullName: { contains: filter.search, mode: 'insensitive' } },
+            { agentId: { contains: filter.search, mode: 'insensitive' } },
+            { phoneNumber: { contains: filter.search } },
+            { nin: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.wardAgent.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+      }
+      default:
+        return [];
     }
   }
 
-  // ── Get Single Registration ──────────────────────────────────────────────────
+  // ------- Single Registration Detail --------------------------------------
 
   async getRegistration(type: RegistrationType, id: string) {
-    let record: any;
+    let record: unknown = null;
+
     switch (type) {
       case 'farmer':
         record = await this.prisma.farmer.findUnique({ where: { id } });
@@ -153,21 +172,29 @@ export class AdminService {
       case 'lga-coordinator':
         record = await this.prisma.lgaCoordinator.findUnique({ where: { id } });
         break;
+      case 'ward-agent':
+        record = await this.prisma.wardAgent.findUnique({ where: { id } });
+        break;
       default:
         throw new BadRequestException('Invalid registration type');
     }
-    if (!record) throw new NotFoundException('Registration record not found');
-    return { ...record, _type: type };
+
+    if (!record) {
+      throw new NotFoundException(`Registration of type ${type} with ID ${id} not found`);
+    }
+
+    return { ...(record as object), _type: type };
   }
 
-  // ── Update Registration Details ──────────────────────────────────────────────
+  // ------- Update Registration Fields (Super Admin Edit) -------------------
 
   async updateRegistration(
     type: RegistrationType,
     id: string,
     data: Record<string, any>,
   ) {
-    let updated: any;
+    let updated: unknown;
+
     switch (type) {
       case 'farmer': {
         const {
@@ -295,13 +322,38 @@ export class AdminService {
         });
         break;
       }
+      case 'ward-agent': {
+        const {
+          fullName,
+          phoneNumber,
+          email,
+          nin,
+          appointmentSlipRef,
+          state,
+          lgaJurisdiction,
+        } = data;
+
+        updated = await this.prisma.wardAgent.update({
+          where: { id },
+          data: {
+            ...(fullName !== undefined ? { fullName } : {}),
+            ...(phoneNumber !== undefined ? { phoneNumber } : {}),
+            ...(email !== undefined ? { email } : {}),
+            ...(nin !== undefined ? { nin } : {}),
+            ...(appointmentSlipRef !== undefined ? { appointmentSlipRef } : {}),
+            ...(state !== undefined ? { state } : {}),
+            ...(lgaJurisdiction !== undefined ? { lgaJurisdiction } : {}),
+          },
+        });
+        break;
+      }
       default:
         throw new BadRequestException('Invalid registration type');
     }
-    return { ...updated, _type: type };
+    return { ...(updated as object), _type: type };
   }
 
-  // ── Update Registration Status ───────────────────────────────────────────────
+  // ------- Update Registration Status --------------------------------------
 
   async updateStatus(type: RegistrationType, id: string, dto: UpdateStatusDto) {
     const updateData = { status: dto.status, adminNote: dto.note ?? null };
@@ -353,6 +405,18 @@ export class AdminService {
           name: updated.fullName,
           registrationId: updated.coordinatorId,
           registrationType: 'LGA Coordinator',
+          status: dto.status as 'APPROVED' | 'DECLINED',
+          note: dto.note,
+        });
+        break;
+
+      case 'ward-agent':
+        updated = await this.prisma.wardAgent.update({ where: { id }, data: updateData });
+        await this.mail.sendStatusUpdate({
+          email: updated.email,
+          name: updated.fullName,
+          registrationId: updated.agentId,
+          registrationType: 'Ward Agent',
           status: dto.status as 'APPROVED' | 'DECLINED',
           note: dto.note,
         });
