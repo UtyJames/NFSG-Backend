@@ -64,8 +64,10 @@ model Farmer {
   dateOfBirth      String?            // YYYY-MM-DD
   phoneNumber      String
   email            String?
-  idType           String?            // NIN | VIN
-  idNumber         String?
+  idType           String?            // NIN | VIN (legacy - kept for old records)
+  idNumber         String?            // legacy - kept for old records
+  nin              String?
+  vin              String?
   
   state            String
   lga              String

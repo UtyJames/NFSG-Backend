@@ -26,11 +26,11 @@ export class RegisterFarmerDto {
 
   @IsOptional()
   @IsString()
-  idType?: string;
+  nin?: string;
 
   @IsOptional()
   @IsString()
-  idNumber?: string;
+  vin?: string;
 
   @IsString()
   state: string;
@@ -84,11 +84,11 @@ export class UpdateFarmerDto {
 
   @IsOptional()
   @IsString()
-  idType?: string;
+  nin?: string;
 
   @IsOptional()
   @IsString()
-  idNumber?: string;
+  vin?: string;
 
   @IsOptional()
   @IsString()
