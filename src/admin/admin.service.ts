@@ -428,4 +428,45 @@ export class AdminService {
 
     return { ...updated, _type: type };
   }
+  // ------- Chart Data -------------------------------------------------------
+
+  async getChartData() {
+    // State breakdowns for switchable bar chart
+    const [
+      farmersByState,
+      distributorsByState,
+      lgaCoordinatorsByState,
+      wardAgentsByState,
+    ] = await Promise.all([
+      this.prisma.farmer.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
+      this.prisma.distributor.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
+      this.prisma.lgaCoordinator.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
+      this.prisma.wardAgent.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
+    ]);
+
+    // Registration type totals for ratio donut chart
+    const [farmers, suppliers, distributors, lgaCoordinators, wardAgents] = await Promise.all([
+      this.prisma.farmer.count(),
+      this.prisma.supplier.count(),
+      this.prisma.distributor.count(),
+      this.prisma.lgaCoordinator.count(),
+      this.prisma.wardAgent.count(),
+    ]);
+
+    return {
+      stateBreakdown: {
+        farmers: farmersByState.map(r => ({ state: r.state, count: r._count._all })),
+        distributors: distributorsByState.map(r => ({ state: r.state, count: r._count._all })),
+        lgaCoordinators: lgaCoordinatorsByState.map(r => ({ state: r.state, count: r._count._all })),
+        wardAgents: wardAgentsByState.map(r => ({ state: r.state, count: r._count._all })),
+      },
+      typeRatio: [
+        { name: 'Farmers', value: farmers, color: '#10b981' },
+        { name: 'Suppliers', value: suppliers, color: '#3b82f6' },
+        { name: 'Distributors', value: distributors, color: '#f59e0b' },
+        { name: 'LGA Coordinators', value: lgaCoordinators, color: '#8b5cf6' },
+        { name: 'Ward Agents', value: wardAgents, color: '#0284c7' },
+      ],
+    };
+  }
 }

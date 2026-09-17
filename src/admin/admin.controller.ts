@@ -56,4 +56,9 @@ export class AdminController {
   ) {
     return this.adminService.updateStatus(type, id, body);
   }
+  @Get('charts')
+  @ApiOperation({ summary: 'Get chart data: state breakdowns and type ratio' })
+  getChartData() {
+    return this.adminService.getChartData();
+  }
 }
