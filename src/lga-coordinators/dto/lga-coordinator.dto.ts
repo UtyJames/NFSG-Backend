@@ -1,7 +1,8 @@
-import { IsEmail, IsOptional, IsString, Matches, MinLength } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, Matches, MinLength } from 'class-validator';
 
 export class RegisterLgaCoordinatorDto {
   @IsString()
+  @IsNotEmpty()
   fullName: string;
 
   @IsString()
@@ -16,20 +17,23 @@ export class RegisterLgaCoordinatorDto {
   nin: string;
 
   @IsString()
+  @IsNotEmpty()
   appointmentSlipRef: string;
 
   @IsString()
+  @IsNotEmpty()
   state: string;
 
   @IsString()
+  @IsNotEmpty()
   lgaJurisdiction: string;
 
-  @IsOptional()
   @IsString()
+  @IsNotEmpty()
   @MinLength(5, { message: 'Enter a valid Voter Identification Number.' })
-  vin?: string;
+  vin: string;
 
-  @IsOptional()
   @IsString()
-  recommendedBy?: string;
+  @IsNotEmpty({ message: 'Enter the name of the person or body that recommended you.' })
+  recommendedBy: string;
 }
