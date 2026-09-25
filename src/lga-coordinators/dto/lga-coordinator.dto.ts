@@ -1,4 +1,4 @@
-import { IsEmail, IsString, Matches } from 'class-validator';
+import { IsEmail, IsOptional, IsString, Matches, MinLength } from 'class-validator';
 
 export class RegisterLgaCoordinatorDto {
   @IsString()
@@ -23,4 +23,13 @@ export class RegisterLgaCoordinatorDto {
 
   @IsString()
   lgaJurisdiction: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(5, { message: 'Enter a valid Voter Identification Number.' })
+  vin?: string;
+
+  @IsOptional()
+  @IsString()
+  recommendedBy?: string;
 }

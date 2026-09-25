@@ -1,5 +1,5 @@
-import { Body, Controller, Post } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Get, Post, Query } from '@nestjs/common';
+import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { WardAgentsService } from './ward-agents.service';
 import { RegisterWardAgentDto } from './dto/ward-agent.dto';
 import { Public } from '../common/decorators/public.decorator';
@@ -14,5 +14,16 @@ export class WardAgentsController {
   @ApiOperation({ summary: 'Register a new ward agent' })
   register(@Body() body: RegisterWardAgentDto) {
     return this.wardAgentsService.register(body);
+  }
+
+  @Public()
+  @Get('status')
+  @ApiOperation({ summary: 'Check registration status for a ward agent' })
+  @ApiQuery({ name: 'query', required: false, description: 'Phone number, agent ID, or verification code' })
+  checkStatus(@Query('query') query: string) {
+    if (!query) {
+      return { found: false };
+    }
+    return this.wardAgentsService.checkStatus(query);
   }
 }

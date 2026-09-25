@@ -44,6 +44,8 @@ export class WardAgentsService {
         state: dto.state,
         lgaJurisdiction: dto.lgaJurisdiction,
         ward: dto.ward ?? null,
+        vin: dto.vin ?? null,
+        recommendedBy: dto.recommendedBy ?? null,
       },
     });
 
@@ -64,6 +66,44 @@ export class WardAgentsService {
       status: agent.status,
       state: agent.state,
       lgaJurisdiction: agent.lgaJurisdiction,
+    };
+  }
+
+  async checkStatus(query: string) {
+    const trimmed = query.trim();
+
+    const agent = await this.prisma.wardAgent.findFirst({
+      where: {
+        OR: [
+          { phoneNumber: trimmed },
+          { agentId: trimmed },
+          { verificationCode: trimmed },
+        ],
+      },
+      select: {
+        agentId: true,
+        fullName: true,
+        phoneNumber: true,
+        state: true,
+        lgaJurisdiction: true,
+        ward: true,
+        status: true,
+        createdAt: true,
+      },
+    });
+
+    if (!agent) {
+      return { found: false };
+    }
+
+    return {
+      found: true,
+      memberId: agent.agentId,
+      fullName: agent.fullName,
+      phoneNumber: agent.phoneNumber,
+      location: [agent.state, agent.lgaJurisdiction, agent.ward].filter(Boolean).join(' | '),
+      status: agent.status,
+      registeredAt: agent.createdAt,
     };
   }
 }

@@ -1,4 +1,4 @@
-import { IsEmail, IsOptional, IsString, Matches } from 'class-validator';
+import { IsEmail, IsOptional, IsString, Matches, MinLength } from 'class-validator';
 
 export class RegisterWardAgentDto {
   @IsString()
@@ -27,4 +27,13 @@ export class RegisterWardAgentDto {
   @IsOptional()
   @IsString()
   ward?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(5, { message: 'Enter a valid Voter Identification Number.' })
+  vin?: string;
+
+  @IsOptional()
+  @IsString()
+  recommendedBy?: string;
 }

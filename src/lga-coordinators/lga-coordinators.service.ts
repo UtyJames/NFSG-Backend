@@ -38,6 +38,8 @@ export class LgaCoordinatorsService {
         appointmentSlipRef: dto.appointmentSlipRef,
         state: dto.state,
         lgaJurisdiction: dto.lgaJurisdiction,
+        vin: dto.vin ?? null,
+        recommendedBy: dto.recommendedBy ?? null,
       },
     });
 
@@ -56,6 +58,43 @@ export class LgaCoordinatorsService {
       status: coordinator.status,
       state: coordinator.state,
       lgaJurisdiction: coordinator.lgaJurisdiction,
+    };
+  }
+
+  async checkStatus(query: string) {
+    const trimmed = query.trim();
+
+    const coordinator = await this.prisma.lgaCoordinator.findFirst({
+      where: {
+        OR: [
+          { phoneNumber: trimmed },
+          { coordinatorId: trimmed },
+          { verificationCode: trimmed },
+        ],
+      },
+      select: {
+        coordinatorId: true,
+        fullName: true,
+        phoneNumber: true,
+        state: true,
+        lgaJurisdiction: true,
+        status: true,
+        createdAt: true,
+      },
+    });
+
+    if (!coordinator) {
+      return { found: false };
+    }
+
+    return {
+      found: true,
+      memberId: coordinator.coordinatorId,
+      fullName: coordinator.fullName,
+      phoneNumber: coordinator.phoneNumber,
+      location: `${coordinator.state} | ${coordinator.lgaJurisdiction}`,
+      status: coordinator.status,
+      registeredAt: coordinator.createdAt,
     };
   }
 }

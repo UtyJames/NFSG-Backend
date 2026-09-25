@@ -1,0 +1,1 @@
+-- Baseline migration: existing schema applied directly via prisma db push
