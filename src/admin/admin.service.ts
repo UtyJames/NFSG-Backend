@@ -306,6 +306,8 @@ export class AdminService {
           appointmentSlipRef,
           state,
           lgaJurisdiction,
+          vin,
+          recommendedBy,
         } = data;
 
         updated = await this.prisma.lgaCoordinator.update({
@@ -318,6 +320,8 @@ export class AdminService {
             ...(appointmentSlipRef !== undefined ? { appointmentSlipRef } : {}),
             ...(state !== undefined ? { state } : {}),
             ...(lgaJurisdiction !== undefined ? { lgaJurisdiction } : {}),
+            ...(vin !== undefined ? { vin } : {}),
+            ...(recommendedBy !== undefined ? { recommendedBy } : {}),
           },
         });
         break;
@@ -331,6 +335,9 @@ export class AdminService {
           appointmentSlipRef,
           state,
           lgaJurisdiction,
+          ward,
+          vin,
+          recommendedBy,
         } = data;
 
         updated = await this.prisma.wardAgent.update({
@@ -343,6 +350,9 @@ export class AdminService {
             ...(appointmentSlipRef !== undefined ? { appointmentSlipRef } : {}),
             ...(state !== undefined ? { state } : {}),
             ...(lgaJurisdiction !== undefined ? { lgaJurisdiction } : {}),
+            ...(ward !== undefined ? { ward } : {}),
+            ...(vin !== undefined ? { vin } : {}),
+            ...(recommendedBy !== undefined ? { recommendedBy } : {}),
           },
         });
         break;
