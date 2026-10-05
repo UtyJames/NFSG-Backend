@@ -55,11 +55,17 @@ export class AdminService {
       ? [filter.type]
       : ['farmer', 'supplier', 'distributor', 'lga-coordinator', 'ward-agent'];
 
-    const results: unknown[] = [];
+    // Run count and paginated data fetches in parallel
+    const [countResults, pagedResults] = await Promise.all([
+      Promise.all(types.map(type => this.countType(type, filter))),
+      Promise.all(types.map(type => this.queryType(type, filter, skip, limit))),
+    ]);
 
-    for (const type of types) {
-      const records = await this.queryType(type, filter, skip, limit);
-      results.push(...records.map(r => ({ ...r, _type: type })));
+    const total = countResults.reduce((s, c) => s + c, 0);
+
+    const results: unknown[] = [];
+    for (let i = 0; i < types.length; i++) {
+      results.push(...pagedResults[i].map(r => ({ ...r, _type: types[i] })));
     }
 
     // Sort combined results by createdAt desc
@@ -71,8 +77,82 @@ export class AdminService {
       data: results.slice(0, limit),
       page,
       limit,
-      total: results.length,
+      total,
     };
+  }
+
+  private async countType(type: RegistrationType, filter: RegistrationsFilterDto): Promise<number> {
+    const where: Record<string, unknown> = {};
+    if (filter.status) where.status = filter.status;
+
+    switch (type) {
+      case 'farmer': {
+        if (filter.state) where.state = { equals: filter.state, mode: "insensitive" };
+        if (filter.lga) where.lga = { equals: filter.lga, mode: "insensitive" };
+        if (filter.search) {
+          where.OR = [
+            { fullName: { contains: filter.search, mode: "insensitive" } },
+            { memberId: { contains: filter.search, mode: "insensitive" } },
+            { phoneNumber: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.farmer.count({ where });
+      }
+      case 'supplier': {
+        if (filter.state) where.address = { contains: filter.state, mode: "insensitive" };
+        if (filter.lga) where.address = { contains: filter.lga, mode: "insensitive" };
+        if (filter.search) {
+          where.OR = [
+            { repName: { contains: filter.search, mode: "insensitive" } },
+            { companyName: { contains: filter.search, mode: "insensitive" } },
+            { supplierId: { contains: filter.search, mode: "insensitive" } },
+            { phoneNumber: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.supplier.count({ where });
+      }
+      case 'distributor': {
+        if (filter.state) where.state = { equals: filter.state, mode: "insensitive" };
+        if (filter.lga) where.lgaCovered = { contains: filter.lga, mode: "insensitive" };
+        if (filter.search) {
+          where.OR = [
+            { name: { contains: filter.search, mode: "insensitive" } },
+            { companyName: { contains: filter.search, mode: "insensitive" } },
+            { distributorId: { contains: filter.search, mode: "insensitive" } },
+            { phoneNumber: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.distributor.count({ where });
+      }
+      case 'lga-coordinator': {
+        if (filter.state) where.state = { equals: filter.state, mode: "insensitive" };
+        if (filter.lga) where.lgaJurisdiction = { equals: filter.lga, mode: "insensitive" };
+        if (filter.search) {
+          where.OR = [
+            { fullName: { contains: filter.search, mode: "insensitive" } },
+            { coordinatorId: { contains: filter.search, mode: "insensitive" } },
+            { phoneNumber: { contains: filter.search } },
+            { nin: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.lgaCoordinator.count({ where });
+      }
+      case 'ward-agent': {
+        if (filter.state) where.state = { equals: filter.state, mode: "insensitive" };
+        if (filter.lga) where.lgaJurisdiction = { equals: filter.lga, mode: "insensitive" };
+        if (filter.search) {
+          where.OR = [
+            { fullName: { contains: filter.search, mode: "insensitive" } },
+            { agentId: { contains: filter.search, mode: "insensitive" } },
+            { phoneNumber: { contains: filter.search } },
+            { nin: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.wardAgent.count({ where });
+      }
+      default:
+        return 0;
+    }
   }
 
   private async queryType(
