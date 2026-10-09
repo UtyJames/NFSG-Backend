@@ -20,6 +20,10 @@ export class RegistrationsFilterDto {
 
   @IsOptional()
   @IsString()
+  category?: string;
+
+  @IsOptional()
+  @IsString()
   search?: string;
 
   @IsOptional()

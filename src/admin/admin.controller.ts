@@ -1,4 +1,5 @@
 import {
+  Post,
   Body,
   Controller,
   Get,
@@ -56,6 +57,13 @@ export class AdminController {
   ) {
     return this.adminService.updateStatus(type, id, body);
   }
+  
+  @Post('farmers/bulk-upload')
+  @ApiOperation({ summary: 'Bulk upload farmers from Excel dataset' })
+  bulkUploadFarmers(@Body() body: { records: any[] }) {
+    return this.adminService.bulkUploadFarmers(body.records || []);
+  }
+
   @Get('charts')
   @ApiOperation({ summary: 'Get chart data: state breakdowns and type ratio' })
   getChartData() {

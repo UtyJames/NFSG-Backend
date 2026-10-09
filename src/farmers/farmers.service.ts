@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { RegisterFarmerDto } from './dto/farmer.dto';
+import { RegistrationStatus } from '@prisma/client';
 import { generateId, generateVerificationCode } from '../common/utils/id.util';
 
 @Injectable()
@@ -48,6 +49,8 @@ export class FarmersService {
         groupLeaderName: dto.groupLeaderName ?? null,
         leaderPhoneNumber: dto.leaderPhoneNumber ?? null,
         farmersAssociation: dto.farmersAssociation ?? null,
+        status: RegistrationStatus.APPROVED,
+        category: 'AWAITING_DISTRIBUTION',
       },
     });
 

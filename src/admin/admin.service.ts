@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { RegistrationsFilterDto, UpdateStatusDto } from './dto/admin.dto';
 import { RegistrationStatus } from '@prisma/client';
+import { generateId, generateVerificationCode } from '../common/utils/id.util';
 
 type RegistrationType = 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent';
 
@@ -557,6 +558,72 @@ export class AdminService {
         { name: 'LGA Coordinators', value: lgaCoordinators, color: '#8b5cf6' },
         { name: 'Ward Agents', value: wardAgents, color: '#0284c7' },
       ],
+    };
+  }
+
+  // ------- Bulk Upload Farmers ----------------------------------------------
+
+  async bulkUploadFarmers(records: any[]) {
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new BadRequestException('No records provided for upload');
+    }
+
+    let insertedCount = 0;
+    const batchSize = 1000;
+
+    for (let i = 0; i < records.length; i += batchSize) {
+      const chunk = records.slice(i, i + batchSize);
+      const dataToInsert = chunk.map((row) => {
+        const fullName = String(row.fullName || row.name || row.farmerName || 'Unnamed Farmer').trim();
+        const phoneNumber = String(row.phoneNumber || row.phone || row.mobile || 'N/A').trim();
+
+        return {
+          memberId: generateId('NFSG', 2026),
+          verificationCode: generateVerificationCode(),
+          fullName,
+          phoneNumber,
+          gender: row.gender ? String(row.gender).trim() : null,
+          dateOfBirth: row.dateOfBirth ? String(row.dateOfBirth).trim() : null,
+          email: row.email ? String(row.email).trim() : null,
+          nin: row.nin ? String(row.nin).trim() : null,
+          vin: row.vin ? String(row.vin).trim() : null,
+          state: row.state ? String(row.state).trim() : 'N/A',
+          lga: row.lga ? String(row.lga).trim() : 'N/A',
+          ward: row.ward ? String(row.ward).trim() : 'N/A',
+          commodity: row.commodity ? String(row.commodity).trim() : 'N/A',
+          farmSize: row.farmSize ? String(row.farmSize).trim() : 'N/A',
+          groupLeaderName: row.groupLeaderName ? String(row.groupLeaderName).trim() : null,
+          leaderPhoneNumber: row.leaderPhoneNumber ? String(row.leaderPhoneNumber).trim() : null,
+          farmersAssociation: row.farmersAssociation ? String(row.farmersAssociation).trim() : null,
+          status: RegistrationStatus.APPROVED,
+          category: 'UPLOADED',
+        };
+      });
+
+      try {
+        const res = await this.prisma.farmer.createMany({
+          data: dataToInsert,
+          skipDuplicates: true,
+        });
+        insertedCount += res.count;
+      } catch (err) {
+        console.warn('createMany batch failed, falling back to row create', err);
+        for (const item of dataToInsert) {
+          try {
+            await this.prisma.farmer.create({ data: item });
+            insertedCount++;
+          } catch (e) {
+            // Ignore individual duplicates
+          }
+        }
+      }
+    }
+
+    return {
+      success: true,
+      count: insertedCount,
+      totalReceived: records.length,
+      message: `Successfully uploaded ${insertedCount.toLocaleString()} farmer records.`,
     };
   }
 }

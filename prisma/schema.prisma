@@ -79,6 +79,7 @@ model Farmer {
   farmersAssociation String?
 
   status           RegistrationStatus @default(PENDING)
+  category         String             @default("AWAITING_DISTRIBUTION")
   adminNote        String?            // note from admin when declining
 
   createdAt        DateTime           @default(now())
@@ -88,6 +89,7 @@ model Farmer {
   @@index([memberId])
   @@index([verificationCode])
   @@index([status])
+  @@index([category])
   @@map("farmers")
 }
 
