@@ -739,9 +739,48 @@ export class MailService {
     });
   }
 
+  // ─── 7. Mobile App One-Time Passcode ───────────────────────────────────────
+
+  /**
+   * Sends a one-time sign-in code for the NFSG mobile application.
+   * Returns true when Resend accepted the message. The code itself is never logged.
+   */
+  async sendMobileOtp(data: { email: string; code: string; expiresInMinutes: number }): Promise<boolean> {
+    const { logoUrl } = this.getBaseUrls();
+    return this.sendMail({
+      to: data.email,
+      subject: `${data.code} is your NFSG verification code`,
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>NFSG Verification Code</title></head>
+        <body style="margin:0;padding:0;background-color:#f6f5f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1f2937;">
+          <table width="100%" cellpadding="0" cellspacing="0" style="padding:32px 12px;">
+            <tr><td align="center">
+              <table width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:16px;border:1px solid #e7e5de;overflow:hidden;">
+                <tr><td style="background:#123d2a;padding:28px 24px;text-align:center;">
+                  <img src="${logoUrl}" alt="NFSG" width="56" height="56" style="display:block;margin:0 auto 10px auto;" />
+                  <p style="margin:0;color:#ffffff;font-size:17px;font-weight:700;">Nigerian Farmers Support Group</p>
+                </td></tr>
+                <tr><td style="padding:32px 28px;">
+                  <p style="margin:0 0 12px 0;font-size:15px;line-height:1.6;">Use this code to continue signing in to the NFSG mobile app:</p>
+                  <div style="margin:20px 0;padding:18px;text-align:center;background:#f1f7f2;border-radius:12px;font-size:32px;letter-spacing:10px;font-weight:800;font-family:monospace;color:#123d2a;">${data.code}</div>
+                  <p style="margin:0 0 8px 0;font-size:13px;color:#6b7280;line-height:1.6;">This code expires in ${data.expiresInMinutes} minutes. NFSG staff will never ask you for this code.</p>
+                  <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">If you did not try to sign in, you can safely ignore this email.</p>
+                </td></tr>
+                ${this.getEmailFooterHtml()}
+              </table>
+            </td></tr>
+          </table>
+        </body>
+        </html>
+      `,
+    });
+  }
+
   // ─── Internal Helper ──────────────────────────────────────────────────────
 
-  private async sendMail(opts: { to: string; subject: string; html: string }) {
+  private async sendMail(opts: { to: string; subject: string; html: string }): Promise<boolean> {
     try {
       const { error } = await this.resend.emails.send({
         from: this.from,
@@ -751,9 +790,12 @@ export class MailService {
       });
       if (error) {
         this.logger.warn(`Email send failed to ${opts.to}: ${JSON.stringify(error)}`);
+        return false;
       }
+      return true;
     } catch (err) {
       this.logger.error(`Mail service error: ${(err as Error).message}`);
+      return false;
     }
   }
 }

@@ -1,0 +1,158 @@
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+  SetMetadata,
+  UnauthorizedException,
+  createParamDecorator,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { MobileRole, Prisma } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
+import { evaluateOnboarding } from '../auth/onboarding';
+import { MobileTokenService } from './mobile-token.service';
+
+export const MOBILE_ROLES_KEY = 'mobileRoles';
+export const MOBILE_ALLOW_PENDING_KEY = 'mobileAllowPending';
+export const MOBILE_ALLOW_INCOMPLETE_ONBOARDING_KEY = 'mobileAllowIncompleteOnboarding';
+
+/** Restrict a mobile route to specific roles (enforced server-side). */
+export const MobileRoles = (...roles: MobileRole[]) => SetMetadata(MOBILE_ROLES_KEY, roles);
+/** Allow accounts that are still awaiting approval (e.g. to read their own status). */
+export const AllowPendingAccount = () => SetMetadata(MOBILE_ALLOW_PENDING_KEY, true);
+/** Allow pre-dashboard / onboarding routes before the role checklist is finished. */
+export const AllowIncompleteOnboarding = () => SetMetadata(MOBILE_ALLOW_INCOMPLETE_ONBOARDING_KEY, true);
+
+export const mobileAccountInclude = {
+  farmer: true,
+  wardAgent: true,
+  lgaCoordinator: true,
+  supplier: true,
+  distributor: true,
+  adminUser: {
+    select: {
+      id: true,
+      fullName: true,
+      username: true,
+      email: true,
+      role: true,
+      createdAt: true,
+    },
+  },
+} satisfies Prisma.MobileAccountInclude;
+
+export type AuthedMobileAccount = Prisma.MobileAccountGetPayload<{ include: typeof mobileAccountInclude }>;
+
+export const CurrentMobileAccount = createParamDecorator(
+  (_: unknown, ctx: ExecutionContext): AuthedMobileAccount => ctx.switchToHttp().getRequest().mobileAccount,
+);
+
+@Injectable()
+export class MobileAuthGuard implements CanActivate {
+  constructor(
+    private reflector: Reflector,
+    private tokens: MobileTokenService,
+    private prisma: PrismaService,
+  ) {}
+
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const req = ctx.switchToHttp().getRequest();
+    const header: string = req.headers?.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+    if (!token) throw new UnauthorizedException('Authentication required');
+
+    const payload = this.tokens.verify<{ sub: string }>(token, 'mobile_access');
+    let account = await this.prisma.mobileAccount.findUnique({
+      where: { id: payload.sub },
+      include: mobileAccountInclude,
+    });
+    if (!account) throw new UnauthorizedException('Account not found');
+    if (account.status === 'SUSPENDED') throw new ForbiddenException('This account has been suspended. Contact NFSG support.');
+
+    // Re-derive role/approval live from authoritative records in the existing database.
+    const nextRole = authoritativeRole(account);
+    const effective = effectiveStatus({ ...account, role: nextRole });
+    if (effective !== account.status || nextRole !== account.role) {
+      account = await this.prisma.mobileAccount.update({
+        where: { id: account.id },
+        data: { status: effective, role: nextRole },
+        include: mobileAccountInclude,
+      });
+    }
+
+    if (account.status === 'SUSPENDED') {
+      throw new ForbiddenException('This account is no longer active. Contact NFSG support.');
+    }
+
+    const roles = this.reflector.getAllAndOverride<MobileRole[]>(MOBILE_ROLES_KEY, [ctx.getHandler(), ctx.getClass()]);
+    if (roles?.length && !roles.includes(account.role)) {
+      throw new ForbiddenException('You do not have access to this resource');
+    }
+
+    const allowPending = this.reflector.getAllAndOverride<boolean>(MOBILE_ALLOW_PENDING_KEY, [
+      ctx.getHandler(),
+      ctx.getClass(),
+    ]);
+    if (account.status === 'PENDING_APPROVAL' && !allowPending) {
+      throw new ForbiddenException('Your account is awaiting approval and assignment by NFSG administrators.');
+    }
+
+    const allowIncomplete = this.reflector.getAllAndOverride<boolean>(MOBILE_ALLOW_INCOMPLETE_ONBOARDING_KEY, [
+      ctx.getHandler(),
+      ctx.getClass(),
+    ]);
+    if (!allowIncomplete) {
+      const onboarding = evaluateOnboarding(account);
+      if (!onboarding.complete) {
+        throw new ForbiddenException({
+          message: 'Complete your mandatory onboarding requirements before accessing the dashboard.',
+          code: 'ONBOARDING_INCOMPLETE',
+          missing: onboarding.missing,
+        });
+      }
+    }
+
+    req.mobileAccount = account;
+    return true;
+  }
+}
+
+export function authoritativeRole(account: AuthedMobileAccount): MobileRole {
+  if (account.adminUser) {
+    return account.adminUser.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'STAFF';
+  }
+  if (account.lgaCoordinator) return 'LGA_COORDINATOR';
+  if (account.wardAgent) return 'WARD_AGENT';
+  if (account.supplier) return 'SUPPLIER';
+  if (account.distributor) return 'DISTRIBUTOR';
+  return 'FARMER';
+}
+
+export function effectiveStatus(account: AuthedMobileAccount) {
+  if (account.status === 'SUSPENDED') return 'SUSPENDED' as const;
+  if (account.role === 'SUPER_ADMIN' || account.role === 'STAFF') {
+    return account.adminUser ? ('ACTIVE' as const) : ('SUSPENDED' as const);
+  }
+  if (account.role === 'WARD_AGENT') {
+    const a = account.wardAgent;
+    return a && a.status === 'APPROVED' && a.ward && a.lgaJurisdiction ? ('ACTIVE' as const) : ('PENDING_APPROVAL' as const);
+  }
+  if (account.role === 'LGA_COORDINATOR') {
+    const c = account.lgaCoordinator;
+    return c && c.status === 'APPROVED' && c.lgaJurisdiction ? ('ACTIVE' as const) : ('PENDING_APPROVAL' as const);
+  }
+  if (account.role === 'SUPPLIER') {
+    return account.supplier?.status === 'APPROVED' ? ('ACTIVE' as const) : ('PENDING_APPROVAL' as const);
+  }
+  if (account.role === 'DISTRIBUTOR') {
+    return account.distributor?.status === 'APPROVED' ? ('ACTIVE' as const) : ('PENDING_APPROVAL' as const);
+  }
+  if (account.farmer?.status === 'DECLINED') {
+    return 'PENDING_APPROVAL' as const;
+  }
+  return 'ACTIVE' as const;
+}
+
+/** Case-insensitive equality filter helper for legacy free-text location columns. */
+export const ieq = (value: string) => ({ equals: value.trim(), mode: 'insensitive' as const });

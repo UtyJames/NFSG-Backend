@@ -47,6 +47,9 @@ model AdminUser {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // Mobile app relation (no columns added to this table)
+  mobileAccount MobileAccount?
+
   @@map("admin_users")
 }
 
@@ -85,6 +88,10 @@ model Farmer {
   createdAt        DateTime           @default(now())
   updatedAt        DateTime           @updatedAt
 
+  // Mobile app relations (no columns added to this table)
+  mobileAccount    MobileAccount?
+  farms            Farm[]
+
   @@index([phoneNumber])
   @@index([memberId])
   @@index([verificationCode])
@@ -121,6 +128,9 @@ model Supplier {
   createdAt               DateTime           @default(now())
   updatedAt               DateTime           @updatedAt
 
+  // Mobile app relation (no columns added to this table)
+  mobileAccount           MobileAccount?
+
   @@index([phoneNumber])
   @@index([rcNumber])
   @@index([verificationCode])
@@ -153,6 +163,9 @@ model Distributor {
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
 
+  // Mobile app relation (no columns added to this table)
+  mobileAccount        MobileAccount?
+
   @@index([phoneNumber])
   @@index([rcNumber])
   @@index([verificationCode])
@@ -184,6 +197,8 @@ model LgaCoordinator {
 
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
+
+  mobileAccount      MobileAccount?
 
   @@index([phoneNumber])
   @@index([verificationCode])
@@ -229,9 +244,293 @@ model WardAgent {
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
+  mobileAccount      MobileAccount?
+
   @@index([phoneNumber])
   @@index([verificationCode])
   @@index([status])
   @@map("ward_agents")
+}
+
+// ===============================================================================
+//  MOBILE APPLICATION (additive tables only — no changes to existing tables)
+// ===============================================================================
+
+enum MobileRole {
+  FARMER
+  WARD_AGENT
+  LGA_COORDINATOR
+  SUPPLIER
+  DISTRIBUTOR
+  STAFF
+  SUPER_ADMIN
+}
+
+enum MobileAccountStatus {
+  ACTIVE
+  PENDING_APPROVAL // ward agent / coordinator awaiting admin approval or assignment
+  SUSPENDED
+}
+
+enum RecordClaimStatus {
+  NONE           // no existing record — must register
+  VERIFIED       // linked to an existing record after proving control
+  PENDING_PROOF  // existing record matched, ownership proof (NIN/VIN) still required
+  PENDING_ADMIN  // ownership proof not possible, waiting for administrative assistance
+}
+
+enum IdentityStatus {
+  NOT_SUBMITTED
+  PENDING
+  VERIFIED
+  FAILED
+}
+
+enum FarmStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  VERIFIED
+  REJECTED
+}
+
+enum MeasurementSource {
+  FARMER
+  AGENT
+  ADMIN
+}
+
+enum FieldVisitStatus {
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+model MobileAccount {
+  id               String              @id @default(cuid())
+  phoneNumber      String?             @unique // E.164, e.g. +2348012345678 (optional for email-only admin users)
+  email            String
+  emailVerifiedAt  DateTime?
+  role             MobileRole          @default(FARMER)
+  status           MobileAccountStatus @default(ACTIVE)
+  avatarUrl        String?
+  onboardingCompletedAt DateTime?
+
+  farmerId         String?             @unique
+  farmer           Farmer?             @relation(fields: [farmerId], references: [id], onDelete: SetNull)
+  wardAgentId      String?             @unique
+  wardAgent        WardAgent?          @relation(fields: [wardAgentId], references: [id], onDelete: SetNull)
+  lgaCoordinatorId String?             @unique
+  lgaCoordinator   LgaCoordinator?     @relation(fields: [lgaCoordinatorId], references: [id], onDelete: SetNull)
+  supplierId       String?             @unique
+  supplier         Supplier?           @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  distributorId    String?             @unique
+  distributor      Distributor?        @relation(fields: [distributorId], references: [id], onDelete: SetNull)
+  adminUserId      String?             @unique
+  adminUser        AdminUser?          @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
+
+  claimStatus      RecordClaimStatus   @default(NONE)
+  claimAttempts    Int                 @default(0)
+  claimNote        String?
+
+  ninStatus        IdentityStatus      @default(NOT_SUBMITTED)
+  bvnStatus        IdentityStatus      @default(NOT_SUBMITTED)
+  bvnLast4         String?
+  bvnHash          String?
+
+  dashboardPrefs   Json?
+  lastLoginAt      DateTime?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  refreshTokens    MobileRefreshToken[]
+  notifications    MobileNotification[]
+
+  @@index([email])
+  @@map("mobile_accounts")
+}
+
+model MobileOtpChallenge {
+  id             String    @id @default(cuid())
+  identifierType String    @default("PHONE") // PHONE | EMAIL
+  identifier     String    @default("")      // E.164 phone or lowercased email
+  phoneNumber    String?
+  email          String
+  emailSource    String    // RECORD | ACCOUNT | USER_PROVIDED
+  codeHash       String
+  expiresAt      DateTime
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5)
+  sendCount      Int       @default(1)
+  lastSentAt     DateTime  @default(now())
+  consumedAt     DateTime?
+  ipAddress      String?
+  createdAt      DateTime  @default(now())
+
+  @@index([identifier, createdAt])
+  @@index([phoneNumber, createdAt])
+  @@map("mobile_otp_challenges")
+}
+
+model MobileRefreshToken {
+  id        String        @id @default(cuid())
+  accountId String
+  account   MobileAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  tokenHash String        @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime      @default(now())
+
+  @@index([accountId])
+  @@map("mobile_refresh_tokens")
+}
+
+model Farm {
+  id             String            @id @default(cuid())
+  farmerId       String
+  farmer         Farmer            @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+  name           String
+  commodity      String
+  state          String?
+  lga            String?
+  ward           String?
+  address        String?
+  latitude       Float?
+  longitude      Float?
+  declaredAreaHa Float?
+  measuredAreaHa Float?           // latest farmer measurement (never overwritten by agent)
+  verifiedAreaHa Float?           // set by admin review
+  isPrimary      Boolean           @default(false)
+  status         FarmStatus        @default(DRAFT)
+  reviewNote     String?
+  verifiedAt     DateTime?
+  verifiedBy     String?
+  submittedAt    DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  measurements   FarmMeasurement[]
+  visits         FieldVisit[]
+
+  @@index([farmerId])
+  @@index([status])
+  @@map("mobile_farms")
+}
+
+model FarmMeasurement {
+  id            String            @id @default(cuid())
+  farmId        String
+  farm          Farm              @relation(fields: [farmId], references: [id], onDelete: Cascade)
+  source        MeasurementSource
+  accountId     String?           // mobile account that measured
+  method        String            @default("GPS_WALK") // GPS_WALK | MAP_DRAW
+  areaSqm       Float
+  perimeterM    Float
+  polygon       Json              // [[lng, lat], ...] filtered boundary (GeoJSON order)
+  rawTrack      Json?             // original unfiltered points incl. accuracy + timestamps
+  avgAccuracyM  Float?
+  pointCount    Int
+  startedAt     DateTime?
+  completedAt   DateTime?
+  clientId      String?           @unique // idempotency key for offline sync
+  createdAt     DateTime          @default(now())
+
+  visit         FieldVisit?
+
+  @@index([farmId])
+  @@map("mobile_farm_measurements")
+}
+
+model FieldVisit {
+  id             String           @id @default(cuid())
+  farmId         String
+  farm           Farm             @relation(fields: [farmId], references: [id], onDelete: Cascade)
+  farmerId       String
+  wardAgentId    String
+  agentAccountId String
+  status         FieldVisitStatus @default(SUBMITTED)
+  latitude       Float?
+  longitude      Float?
+  accuracyM      Float?
+  cropCondition  String?
+  observations   String?
+  recommendation String?          // VERIFY | REJECT | FOLLOW_UP
+  photos         Json?            // string[] of URLs
+  measurementId  String?          @unique
+  measurement    FarmMeasurement? @relation(fields: [measurementId], references: [id])
+  visitedAt      DateTime         @default(now())
+  reviewNote     String?
+  reviewedBy     String?
+  reviewedAt     DateTime?
+  clientId       String?          @unique
+  createdAt      DateTime         @default(now())
+
+  @@index([wardAgentId])
+  @@index([farmId])
+  @@map("mobile_field_visits")
+}
+
+model Announcement {
+  id          String    @id @default(cuid())
+  title       String
+  summary     String
+  body        String
+  category    String    @default("NEWS")
+  imageUrl    String?
+  isPublished Boolean   @default(false)
+  publishedAt DateTime?
+  authorId    String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([isPublished, publishedAt])
+  @@map("mobile_announcements")
+}
+
+model Opportunity {
+  id          String    @id @default(cuid())
+  title       String
+  provider    String
+  type        String    // LOAN | GRANT | PROGRAMME | INPUT_SUPPORT | TRAINING | OTHER
+  summary     String
+  description String
+  eligibility Json?     // { commodities?: string[], states?: string[], minFarmSizeHa?: number, maxFarmSizeHa?: number }
+  applyUrl    String?
+  deadline    DateTime?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@map("mobile_opportunities")
+}
+
+model CommodityPrice {
+  id         String   @id @default(cuid())
+  commodity  String
+  market     String
+  state      String?
+  unit       String
+  priceNgn   Float
+  source     String
+  observedAt DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([commodity, observedAt])
+  @@map("mobile_commodity_prices")
+}
+
+model MobileNotification {
+  id        String        @id @default(cuid())
+  accountId String
+  account   MobileAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  type      String        @default("GENERAL")
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime      @default(now())
+
+  @@index([accountId, createdAt])
+  @@map("mobile_notifications")
 }
 

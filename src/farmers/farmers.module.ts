@@ -5,5 +5,6 @@ import { FarmersController } from './farmers.controller';
 @Module({
   providers: [FarmersService],
   controllers: [FarmersController],
+  exports: [FarmersService],
 })
 export class FarmersModule {}

@@ -12,6 +12,7 @@ import { LgaCoordinatorsModule } from './lga-coordinators/lga-coordinators.modul
 import { WardAgentsModule } from './ward-agents/ward-agents.module';
 import { AdminModule } from './admin/admin.module';
 import { PublicModule } from './public/public.module';
+import { MobileModule } from './mobile/mobile.module';
 import { AppController } from './app.controller';
 
 @Module({
@@ -29,6 +30,7 @@ import { AppController } from './app.controller';
     WardAgentsModule,
     AdminModule,
     PublicModule,
+    MobileModule,
   ],
   controllers: [AppController],
 })

@@ -1,9 +1,10 @@
-import { json, urlencoded } from 'express';
+import { json, urlencoded, static as serveStatic } from 'express';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { MobileUploadService } from './mobile/content/mobile-upload.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -77,8 +78,12 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('docs', app, document);
 
+  if (process.env.MOBILE_UPLOAD_DRIVER === 'local' && process.env.NODE_ENV !== 'production') {
+    app.use('/mobile-files', serveStatic(MobileUploadService.localDir()));
+  }
+
   const port = process.env.PORT || 3001;
-  await app.listen(port);
+  await app.listen(port, '0.0.0.0');
   console.log(`\n??  NFSG API running on http://localhost:${port}/api`);
   console.log(`??  Swagger Docs available on http://localhost:${port}/docs\n`);
 }

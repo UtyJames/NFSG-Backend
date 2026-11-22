@@ -5,5 +5,6 @@ import { LgaCoordinatorsController } from './lga-coordinators.controller';
 @Module({
   providers: [LgaCoordinatorsService],
   controllers: [LgaCoordinatorsController],
+  exports: [LgaCoordinatorsService],
 })
 export class LgaCoordinatorsModule {}
