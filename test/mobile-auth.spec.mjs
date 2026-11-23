@@ -20,6 +20,7 @@ const require = createRequire(import.meta.url);
 const { MobileAuthService } = require('../dist/mobile/auth/mobile-auth.service.js');
 const { evaluateOnboarding } = require('../dist/mobile/auth/onboarding.js');
 const { normalizePhone, maskEmail, maskPhone } = require('../dist/mobile/common/phone.util.js');
+const { SmsService } = require('../dist/mobile/common/sms.service.js');
 const {
   authoritativeRole,
   effectiveStatus,
@@ -116,6 +117,8 @@ test('Nigerian phone formats converge on one identifier', () => {
   const forms = ['08031234567', '+2348031234567', '2348031234567', '8031234567'];
   const normalized = forms.map((v) => normalizePhone(v)?.e164);
   assert.deepEqual(normalized, ['+2348031234567', '+2348031234567', '+2348031234567', '+2348031234567']);
+  assert.equal(normalizePhone('+23408133143838')?.e164, '+2348133143838');
+  assert.equal(normalizePhone('+2348109833497')?.e164, '+2348109833497');
   assert.equal(normalizePhone('12345'), null);
 });
 
@@ -212,6 +215,16 @@ test('farmer onboarding passes only with every mandatory field', () => {
     account('FARMER', { farmer: { ...farmerRecord, nin: null, vin: null } }),
   );
   assert.ok(noIdentity.missing.includes('NIN or Voter ID (VIN)'));
+
+  const smsOnlyComplete = evaluateOnboarding(
+    account('FARMER', {
+      phoneNumber: '+2348109833497',
+      email: '',
+      farmer: { ...farmerRecord, phoneNumber: '08109833497' },
+    }),
+  );
+  assert.equal(smsOnlyComplete.complete, true);
+  assert.deepEqual(smsOnlyComplete.missing, []);
 });
 
 test('ward agent onboarding requires VIN, jurisdiction, and assignment', () => {
@@ -351,4 +364,97 @@ test('MobileAuthGuard blocks incomplete onboarding on dashboard routes and permi
   const allowGuard = new MobileAuthGuard(allowReflector, tokens, prisma);
   const ok = await allowGuard.canActivate(makeCtx());
   assert.equal(ok, true);
+});
+
+test('Twilio SMS configuration enables SMS OTP channel in lookup and sends via Messages.json', async () => {
+  const cfgMap = {
+    TWILIO_ACCOUNT_SID: 'ACtest123456',
+    TWILIO_AUTH_TOKEN: 'secret-token',
+    TWILIO_FROM_NUMBER: '+15551234567',
+  };
+  const cfg = { get: (k) => cfgMap[k] };
+  const sms = new SmsService(cfg);
+  assert.equal(sms.twilioConfigured, true);
+  assert.equal(sms.enabled, true);
+
+  const prisma = new Proxy({}, { get() { throw new Error('no db touch'); } });
+  const svc = new MobileAuthService(
+    prisma,
+    { sendMobileOtp: async () => true },
+    sms,
+    { signLookup: () => 'tok' },
+  );
+  const phoneLookup = await svc.lookup({ mode: 'PHONE', phoneNumber: '08031234567' }, '203.0.113.50');
+  assert.equal(phoneLookup.delivery.channel, 'SMS');
+  assert.equal(phoneLookup.delivery.requiresEmail, false);
+
+  const origFetch = globalThis.fetch;
+  let capturedUrl = null;
+  let capturedOpts = null;
+  globalThis.fetch = async (url, opts) => {
+    capturedUrl = url;
+    capturedOpts = opts;
+    return { ok: true, status: 201 };
+  };
+  try {
+    const sent = await sms.sendOtp('+2348031234567', '123456', 10);
+    assert.equal(sent, true);
+    assert.equal(capturedUrl, 'https://api.twilio.com/2010-04-01/Accounts/ACtest123456/Messages.json');
+    assert.equal(capturedOpts.method, 'POST');
+    const expectedAuth = 'Basic ' + Buffer.from('ACtest123456:secret-token').toString('base64');
+    assert.equal(capturedOpts.headers.Authorization, expectedAuth);
+    const params = new URLSearchParams(capturedOpts.body);
+    assert.equal(params.get('To'), '+2348031234567');
+    assert.equal(params.get('From'), '+15551234567');
+    assert.match(params.get('Body'), /123456/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  const disabledSms = new SmsService({ get: (k) => (k === 'SMS_ENABLED' ? 'false' : cfgMap[k]) });
+  assert.equal(disabledSms.enabled, false);
+
+  // Trial sms_2fa template + trunk-zero recipient fallback & Twilio Verify fallback
+  const verifySms = new SmsService({
+    get: (k) => ({ ...cfgMap, TWILIO_VERIFY_SERVICE_SID: 'VAtest123' }[k]),
+  });
+  assert.equal(verifySms.verifyConfigured, true);
+  const trialCalls = [];
+  globalThis.fetch = async (url, opts) => {
+    trialCalls.push({ url, body: opts.body });
+    const params = new URLSearchParams(opts.body);
+    if (String(url).endsWith('/Messages.json')) {
+      if (params.get('Body') === 'sms_2fa' && params.get('To') === '+23408133143838') {
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({
+            sid: 'SMtrial123',
+            status: 'queued',
+            body: 'Your verification code is 482913. It expires in 5 minutes.',
+          }),
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        json: async () => ({ code: 572006, message: 'Trial template restriction' }),
+      };
+    }
+    if (String(url).endsWith('/VerificationCheck')) {
+      return { ok: true, status: 200, json: async () => ({ status: 'approved', valid: true }) };
+    }
+    return { ok: true, status: 201, json: async () => ({ status: 'pending' }) };
+  };
+  try {
+    // 08133143838 succeeds via sms_2fa on +23408133143838 and returns Twilio's expanded 6-digit code
+    assert.equal(await verifySms.sendOtp('+2348133143838', '111111', 10), '482913');
+    // Number not accepted by sms_2fa falls through cleanly to Twilio Verify v2
+    assert.equal(await verifySms.sendOtp('+2348109833497', '654321', 10), true);
+    assert.ok(trialCalls.some((c) => c.url === 'https://verify.twilio.com/v2/Services/VAtest123/Verifications'));
+    assert.equal(await verifySms.checkVerifyOtp('+2348109833497', '654321'), true);
+    assert.ok(trialCalls.some((c) => c.url === 'https://verify.twilio.com/v2/Services/VAtest123/VerificationCheck'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

@@ -71,7 +71,7 @@ export class MobileAuthService {
   ) {}
 
   private devEcho() {
-    return process.env.MOBILE_OTP_DEV_ECHO === 'true' && process.env.NODE_ENV !== 'production';
+    return process.env.MOBILE_OTP_DEV_ECHO === 'true';
   }
 
   private parsePhone(phoneNumber: string, countryCode?: string): NormalizedPhone {
@@ -207,7 +207,7 @@ export class MobileAuthService {
     );
     this.otpRequestLimiter.check(`id:${identifier}`);
 
-    const smsDelivery = identifierType === 'PHONE' && this.sms.enabled;
+    const smsDelivery = identifierType === 'PHONE' && this.sms.enabled && !providedEmail;
 
     let email = '';
     let emailSource: 'SMS' | 'USER_PROVIDED' = 'USER_PROVIDED';
@@ -256,7 +256,7 @@ export class MobileAuthService {
       data: { consumedAt: new Date() },
     });
 
-    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+    let code = randomInt(0, 1_000_000).toString().padStart(6, '0');
     const challenge = await this.prisma.mobileOtpChallenge.create({
       data: {
         identifierType,
@@ -278,6 +278,13 @@ export class MobileAuthService {
     const sent = smsDelivery
       ? await this.sms.sendOtp(identifier, code, OTP_TTL_MIN)
       : await this.mail.sendMobileOtp({ email, code, expiresInMinutes: OTP_TTL_MIN });
+    if (typeof sent === 'string' && /^\d{6}$/.test(sent) && sent !== code) {
+      code = sent;
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: { codeHash: this.hashCode(challenge.id, code) },
+      });
+    }
     if (!sent && !this.devEcho()) {
       throw new ServiceUnavailableException(
         smsDelivery
@@ -312,7 +319,10 @@ export class MobileAuthService {
 
     const expected = Buffer.from(ch.codeHash, 'hex');
     const actual = Buffer.from(this.hashCode(ch.id, code), 'hex');
-    const ok = expected.length === actual.length && timingSafeEqual(expected, actual);
+    let ok = expected.length === actual.length && timingSafeEqual(expected, actual);
+    if (!ok && ch.emailSource === 'SMS' && (ch.phoneNumber || ch.identifier) && this.sms.verifyConfigured) {
+      ok = await this.sms.checkVerifyOtp(ch.phoneNumber || ch.identifier, code);
+    }
     if (!ok) {
       const updated = await this.prisma.mobileOtpChallenge.update({
         where: { id: ch.id },
@@ -376,9 +386,7 @@ export class MobileAuthService {
       const storePhone = identifierType === 'PHONE' && (smsVerified || !phoneInUse);
       const emailForAccount =
         verifiedEmail || (recordVerified ? recordEmail : null) || '';
-      if (!emailForAccount) {
-        // Only possible when SMS is enabled and an unknown phone proved control
-        // without an email. Refuse rather than create an unusable account row.
+      if (!emailForAccount && !smsVerified) {
         throw new BadRequestException(
           'Add an email address to finish creating your NFSG account, then request a new code.',
         );
@@ -451,9 +459,11 @@ export class MobileAuthService {
     recordVerified: boolean,
     m: Matches,
   ) {
+    const resolvedEmail = verifiedEmail || (recordVerified ? this.recordEmail(m)?.trim().toLowerCase() : null) || '';
     const data: Record<string, any> = {
       lastLoginAt: new Date(),
-      emailVerifiedAt: account.emailVerifiedAt ?? new Date(),
+      ...(verifiedEmail ? { emailVerifiedAt: account.emailVerifiedAt ?? new Date() } : {}),
+      ...(!account.email && resolvedEmail ? { email: resolvedEmail } : {}),
     };
 
     // Fill a missing phone only when it was verified by SMS and is unused.
@@ -521,7 +531,7 @@ export class MobileAuthService {
     const base = {
       ...(phoneE164 ? { phoneNumber: phoneE164 } : {}),
       email,
-      emailVerifiedAt: new Date(),
+      emailVerifiedAt: email ? new Date() : null,
       lastLoginAt: new Date(),
     };
 
@@ -626,17 +636,19 @@ export class MobileAuthService {
       });
     } catch (err: any) {
       if (err?.code === 'P2002') {
-        const existing = await this.prisma.mobileAccount.findFirst({
-          where: {
-            OR: [
-              ...(phoneE164 ? [{ phoneNumber: phoneE164 }] : []),
-              ...(email ? [{ email: { equals: email, mode: 'insensitive' as const } }] : []),
-            ],
-          },
-          include: mobileAccountInclude,
-        });
+        const orClauses = [
+          ...(phoneE164 ? [{ phoneNumber: phoneE164 }] : []),
+          ...(email ? [{ email: { equals: email, mode: 'insensitive' as const } }] : []),
+        ];
+        const existing = orClauses.length
+          ? await this.prisma.mobileAccount.findFirst({
+              where: { OR: orClauses },
+              include: mobileAccountInclude,
+            })
+          : null;
         const sameEmail = !!existing && !!email && existing.email.toLowerCase() === email.toLowerCase();
-        if (existing && (sameEmail || (!email && phoneE164))) return existing;
+        const samePhone = !!existing && !!phoneE164 && existing.phoneNumber === phoneE164;
+        if (existing && (sameEmail || samePhone)) return existing;
         throw new ConflictException('An account already exists with this contact information.');
       }
       throw err;

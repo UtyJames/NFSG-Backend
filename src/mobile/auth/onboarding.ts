@@ -54,7 +54,7 @@ const contact = (account: AuthedMobileAccount, fallbackPhone?: string | null) =>
   item(
     'contact',
     'Verified contact information',
-    filled(account.email) && (filled(account.phoneNumber) || filled(fallbackPhone)),
+    filled(account.phoneNumber) || filled(fallbackPhone) || filled(account.email),
   );
 
 export function evaluateOnboarding(account: AuthedMobileAccount): OnboardingState {

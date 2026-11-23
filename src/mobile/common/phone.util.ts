@@ -16,12 +16,12 @@ export function normalizePhone(input: string, countryCode = '+234'): NormalizedP
 
   if (cc === '234') {
     if (digits.startsWith('234')) digits = digits.slice(3);
-    else if (digits.startsWith('0')) digits = digits.slice(1);
+    if (digits.startsWith('0')) digits = digits.slice(1);
     if (!/^[789][01]\d{8}$/.test(digits)) return null;
     return {
       e164: `+234${digits}`,
       national: digits,
-      candidates: [`0${digits}`, `+234${digits}`, `234${digits}`, digits],
+      candidates: [`0${digits}`, `+234${digits}`, `234${digits}`, digits, `+2340${digits}`, `2340${digits}`],
     };
   }
 
