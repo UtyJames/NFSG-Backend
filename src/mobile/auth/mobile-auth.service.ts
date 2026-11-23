@@ -900,11 +900,26 @@ export class MobileAuthService {
     return buildSession(this.prisma, account);
   }
 
-  async updatePreferences(account: AuthedMobileAccount, prefs: Record<string, boolean>) {
-    const clean: Record<string, boolean> = {};
-    for (const [k, v] of Object.entries(prefs || {})) if (/^[a-zA-Z]{1,30}$/.test(k)) clean[k] = !!v;
-    await this.prisma.mobileAccount.update({ where: { id: account.id }, data: { dashboardPrefs: clean } });
-    return { dashboardPrefs: clean };
+  async updatePreferences(account: AuthedMobileAccount, prefs: Record<string, boolean | number>) {
+    const existing =
+      (account.dashboardPrefs && typeof account.dashboardPrefs === 'object'
+        ? (account.dashboardPrefs as Record<string, boolean | number>)
+        : {}) ?? {};
+    const merged: Record<string, boolean | number> = { ...existing };
+
+    for (const [k, v] of Object.entries(prefs || {})) {
+      if (!/^[a-zA-Z]{1,30}$/.test(k)) continue;
+      if (k === 'appGuideVersion') {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1000) {
+          merged[k] = Math.trunc(v);
+        }
+      } else {
+        merged[k] = Boolean(v);
+      }
+    }
+
+    await this.prisma.mobileAccount.update({ where: { id: account.id }, data: { dashboardPrefs: merged } });
+    return { dashboardPrefs: merged };
   }
 
   async ensureAccount(id: string) {

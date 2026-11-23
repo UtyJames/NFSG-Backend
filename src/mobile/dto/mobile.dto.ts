@@ -75,7 +75,7 @@ export class AssistDto {
 
 export class PreferencesDto {
   @IsObject()
-  dashboardPrefs: Record<string, boolean>;
+  dashboardPrefs: Record<string, boolean | number>;
 }
 
 // ── Farmer ───────────────────────────────────────────────────────────────────

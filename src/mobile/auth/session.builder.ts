@@ -67,7 +67,7 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
       ninStatus: account.ninStatus,
       bvnStatus: account.bvnStatus,
       bvnLast4: account.bvnLast4,
-      dashboardPrefs: (account.dashboardPrefs as Record<string, boolean>) ?? {},
+      dashboardPrefs: (account.dashboardPrefs as Record<string, boolean | number>) ?? {},
       createdAt: account.createdAt,
     },
     onboarding,

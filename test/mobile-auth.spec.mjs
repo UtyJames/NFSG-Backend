@@ -458,3 +458,52 @@ test('Twilio SMS configuration enables SMS OTP channel in lookup and sends via M
     globalThis.fetch = origFetch;
   }
 });
+
+test('updatePreferences merges dashboardPrefs with versioned application guide state', async () => {
+  let savedData = null;
+  const prisma = {
+    mobileAccount: {
+      update: async ({ data }) => {
+        savedData = data;
+        return data;
+      },
+    },
+  };
+  const svc = new MobileAuthService(
+    prisma,
+    { sendMobileOtp: async () => true },
+    { get enabled() { return false; } },
+    { otpPepper: 'test' },
+  );
+
+  const existingAccount = account('FARMER', {
+    dashboardPrefs: { weather: true, market: false },
+  });
+
+  const first = await svc.updatePreferences(existingAccount, {
+    hasSeenAppGuide: true,
+    appGuideVersion: 1,
+    autoShowAppGuide: false,
+  });
+  assert.deepEqual(first.dashboardPrefs, {
+    weather: true,
+    market: false,
+    hasSeenAppGuide: true,
+    appGuideVersion: 1,
+    autoShowAppGuide: false,
+  });
+  assert.deepEqual(savedData.dashboardPrefs, first.dashboardPrefs);
+
+  // Subsequent dashboard toggle preserves versioned app guide keys
+  const second = await svc.updatePreferences(
+    { ...existingAccount, dashboardPrefs: first.dashboardPrefs },
+    { weather: false },
+  );
+  assert.deepEqual(second.dashboardPrefs, {
+    weather: false,
+    market: false,
+    hasSeenAppGuide: true,
+    appGuideVersion: 1,
+    autoShowAppGuide: false,
+  });
+});
