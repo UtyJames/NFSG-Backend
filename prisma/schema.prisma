@@ -345,6 +345,12 @@ model MobileAccount {
 
   refreshTokens    MobileRefreshToken[]
   notifications    MobileNotification[]
+  conversationParticipants ConversationParticipant[]
+  sentMessages     Message[]                 @relation("MessageSender")
+  uploadedAttachments MessageAttachment[]
+  outgoingCalls    CallSession[]             @relation("CallCaller")
+  incomingCalls    CallSession[]             @relation("CallCallee")
+  deviceTokens     MobileDeviceToken[]
 
   @@index([email])
   @@map("mobile_accounts")
@@ -411,6 +417,7 @@ model Farm {
 
   measurements   FarmMeasurement[]
   visits         FieldVisit[]
+  conversations  Conversation[]
 
   @@index([farmerId])
   @@index([status])
@@ -532,5 +539,185 @@ model MobileNotification {
 
   @@index([accountId, createdAt])
   @@map("mobile_notifications")
+}
+
+// ===============================================================================
+//  MOBILE MESSAGING & VOICE CALLING (FEATURE 06 — additive tables only)
+// ===============================================================================
+
+enum ConversationType {
+  FARMER_AGENT
+  ASSIGNMENT
+  AGENT_COORDINATOR
+  FARMER_ORGANISATION
+  ADMIN_SUPPORT
+}
+
+enum MessageKind {
+  TEXT
+  IMAGE
+  DOCUMENT
+  VOICE_NOTE
+  CALL_EVENT
+  SYSTEM
+}
+
+enum MessageStatus {
+  SENT
+  DELIVERED
+  READ
+}
+
+enum CallStatus {
+  RINGING
+  ACTIVE
+  ENDED
+  REJECTED
+  MISSED
+  FAILED
+  CANCELLED
+}
+
+model Conversation {
+  id                  String           @id @default(cuid())
+  type                ConversationType
+  directKey           String?          @unique
+  title               String?
+  farmId              String?
+  farm                Farm?            @relation(fields: [farmId], references: [id], onDelete: SetNull)
+  createdById         String
+  lastMessageAt       DateTime         @default(now())
+  lastMessagePreview  String?
+  lastMessageKind     MessageKind?
+  lastMessageSenderId String?
+  auditMetadata       Json?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  participants        ConversationParticipant[]
+  messages            Message[]
+  attachments         MessageAttachment[]
+  calls               CallSession[]
+
+  @@index([lastMessageAt(sort: Desc)])
+  @@index([farmId])
+  @@map("mobile_conversations")
+}
+
+model ConversationParticipant {
+  id              String        @id @default(cuid())
+  conversationId  String
+  conversation    Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  accountId       String
+  account         MobileAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  role            MobileRole
+  joinedAt        DateTime      @default(now())
+  lastDeliveredAt DateTime?
+  lastReadAt      DateTime?
+  muted           Boolean       @default(false)
+
+  @@unique([conversationId, accountId])
+  @@index([accountId])
+  @@map("mobile_conversation_participants")
+}
+
+model MessageAttachment {
+  id                String        @id @default(cuid())
+  conversationId    String
+  conversation      Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  uploaderAccountId String
+  uploader          MobileAccount @relation(fields: [uploaderAccountId], references: [id], onDelete: Cascade)
+  kind              MessageKind
+  storageDriver     String
+  storageKey        String
+  mimeType          String
+  fileName          String
+  sizeBytes         Int
+  durationMs        Int?
+  waveform          Json?
+  createdAt         DateTime      @default(now())
+
+  message           Message?
+
+  @@index([conversationId, createdAt])
+  @@index([uploaderAccountId])
+  @@map("mobile_message_attachments")
+}
+
+model Message {
+  id              String             @id @default(cuid())
+  conversationId  String
+  conversation    Conversation       @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderAccountId String
+  sender          MobileAccount      @relation("MessageSender", fields: [senderAccountId], references: [id], onDelete: Cascade)
+  clientId        String?
+  kind            MessageKind        @default(TEXT)
+  body            String?
+  attachmentId    String?            @unique
+  attachment      MessageAttachment? @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+  metadata        Json?
+  status          MessageStatus      @default(SENT)
+  deliveredAt     DateTime?
+  readAt          DateTime?
+  createdAt       DateTime           @default(now())
+
+  @@unique([conversationId, senderAccountId, clientId])
+  @@index([conversationId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([senderAccountId])
+  @@map("mobile_messages")
+}
+
+model CallSession {
+  id              String        @id @default(cuid())
+  conversationId  String
+  conversation    Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  callerAccountId String
+  caller          MobileAccount @relation("CallCaller", fields: [callerAccountId], references: [id], onDelete: Cascade)
+  calleeAccountId String
+  callee          MobileAccount @relation("CallCallee", fields: [calleeAccountId], references: [id], onDelete: Cascade)
+  status          CallStatus    @default(RINGING)
+  mediaMode       String        @default("WEBRTC_AUDIO")
+  startedAt       DateTime      @default(now())
+  answeredAt      DateTime?
+  endedAt         DateTime?
+  durationSec     Int           @default(0)
+  endReason       String?
+  auditMetadata   Json?
+  createdAt       DateTime      @default(now())
+
+  @@index([conversationId, createdAt(sort: Desc)])
+  @@index([callerAccountId, createdAt(sort: Desc)])
+  @@index([calleeAccountId, createdAt(sort: Desc)])
+  @@map("mobile_call_sessions")
+}
+
+model MobileDeviceToken {
+  id         String        @id @default(cuid())
+  accountId  String
+  account    MobileAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  token      String        @unique
+  provider   String
+  platform   String
+  deviceName String?
+  lastSeenAt DateTime      @default(now())
+  createdAt  DateTime      @default(now())
+
+  @@index([accountId])
+  @@map("mobile_device_tokens")
+}
+
+model MessagingAuditLog {
+  id              String   @id @default(cuid())
+  actorAccountId  String
+  conversationId  String?
+  action          String
+  targetAccountId String?
+  metadata        Json?
+  ipAddress       String?
+  createdAt       DateTime @default(now())
+
+  @@index([actorAccountId, createdAt(sort: Desc)])
+  @@index([conversationId, createdAt(sort: Desc)])
+  @@map("mobile_messaging_audit_logs")
 }
 

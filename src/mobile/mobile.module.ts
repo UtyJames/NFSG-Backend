@@ -16,6 +16,16 @@ import { MobileContentController } from './content/content.controller';
 import { MobileUploadService } from './content/mobile-upload.service';
 import { MobileAdminController } from './admin/mobile-admin.controller';
 import { MobilePartnerController } from './partner/partner.controller';
+import { AttachmentStorageService } from './messaging/attachment-storage.service';
+import { IceServerService } from './messaging/ice-server.service';
+import { PushNotificationService } from './messaging/push-notification.service';
+import { MessagingPermissionService } from './messaging/messaging-permission.service';
+import { MessagingService } from './messaging/messaging.service';
+import { MessagingGateway } from './messaging/messaging.gateway';
+import {
+  MobileAttachmentDownloadController,
+  MobileMessagingController,
+} from './messaging/messaging.controller';
 
 /** NFSG mobile application API — all routes under /api/mobile/*. Additive; no existing routes changed. */
 @Module({
@@ -32,6 +42,12 @@ import { MobilePartnerController } from './partner/partner.controller';
     MarketPriceFeedService,
     WeatherService,
     MobileUploadService,
+    AttachmentStorageService,
+    IceServerService,
+    PushNotificationService,
+    MessagingPermissionService,
+    MessagingService,
+    MessagingGateway,
   ],
   controllers: [
     MobileAuthController,
@@ -42,6 +58,8 @@ import { MobilePartnerController } from './partner/partner.controller';
     MobilePartnerController,
     MobileContentController,
     MobileAdminController,
+    MobileMessagingController,
+    MobileAttachmentDownloadController,
   ],
 })
 export class MobileModule {}
