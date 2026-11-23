@@ -11,6 +11,7 @@ import { MobileFarmerController } from './farmer/mobile-farmer.controller';
 import { LgaCoordinatorService, WardAgentService } from './field/field.service';
 import { LgaCoordinatorController, WardAgentController } from './field/field.controller';
 import { ContentService, WeatherService } from './content/content.service';
+import { MarketPriceFeedService } from './content/market-price.service';
 import { MobileContentController } from './content/content.controller';
 import { MobileUploadService } from './content/mobile-upload.service';
 import { MobileAdminController } from './admin/mobile-admin.controller';
@@ -28,6 +29,7 @@ import { MobilePartnerController } from './partner/partner.controller';
     WardAgentService,
     LgaCoordinatorService,
     ContentService,
+    MarketPriceFeedService,
     WeatherService,
     MobileUploadService,
   ],

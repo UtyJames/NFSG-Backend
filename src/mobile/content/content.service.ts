@@ -3,6 +3,11 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthedMobileAccount } from '../common/mobile-auth.guard';
 import { parseFarmSizeHa } from '../common/phone.util';
+import {
+  commoditiesMatch,
+  LiveCommodityPrice,
+  MarketPriceFeedService,
+} from './market-price.service';
 
 // WMO weather interpretation codes → label + icon key used by the app
 const WMO: Record<number, [string, string]> = {
@@ -107,7 +112,10 @@ export class WeatherService {
 
 @Injectable()
 export class ContentService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private marketFeed?: MarketPriceFeedService,
+  ) {}
 
   async news(page = 1, limit = 20) {
     const where = { isPublished: true };
@@ -130,31 +138,109 @@ export class ContentService {
     return a;
   }
 
-  /** Latest price per commodity/market, with change only when a genuine earlier observation exists. */
-  async marketPrices(commodity?: string) {
-    const rows = await this.prisma.commodityPrice.findMany({
-      where: commodity ? { commodity: { equals: commodity, mode: 'insensitive' } } : {},
-      orderBy: { observedAt: 'desc' },
-      take: 500,
-    });
-    const groups = new Map<string, typeof rows>();
-    for (const r of rows) {
+  /**
+   * Commodity market prices combining admin-published records and free live feeds
+   * (WFP / UN HDX Nigeria + ICE/CBOT global benchmarks), personalized to the farmer's crop & state.
+   */
+  async marketPrices(account?: AuthedMobileAccount, commodity?: string, mineOnly = false) {
+    const f = account?.farmer;
+    const farmRows = f
+      ? await this.prisma.farm.findMany({
+          where: { farmerId: f.id },
+          select: { commodity: true },
+          take: 25,
+        })
+      : [];
+    const farmerCommodities = Array.from(
+      new Set(
+        [f?.commodity, ...farmRows.map((x) => x.commodity)]
+          .map((c) => (c || '').trim())
+          .filter(Boolean),
+      ),
+    );
+    const farmerState = f?.state?.trim() || null;
+
+    const [dbRows, feed] = await Promise.all([
+      this.prisma.commodityPrice.findMany({
+        orderBy: { observedAt: 'desc' },
+        take: 500,
+      }),
+      this.marketFeed
+        ? this.marketFeed.getPrices()
+        : Promise.resolve({ items: [] as LiveCommodityPrice[], sources: [], fxRateUsdNgn: null, lastUpdated: null }),
+    ]);
+
+    const groups = new Map<string, typeof dbRows>();
+    for (const r of dbRows) {
       const k = `${r.commodity.toLowerCase()}|${r.market.toLowerCase()}|${r.unit.toLowerCase()}`;
       groups.set(k, [...(groups.get(k) ?? []), r]);
     }
-    const items = [...groups.values()].map(([latest, previous]) => ({
+    const adminItems = [...groups.values()].map(([latest, previous]) => ({
       id: latest.id,
       commodity: latest.commodity,
+      variant: null as string | null,
       market: latest.market,
       state: latest.state,
       unit: latest.unit,
+      priceType: 'Partner Verified' as string | null,
       priceNgn: latest.priceNgn,
       source: latest.source,
-      observedAt: latest.observedAt,
+      observedAt: latest.observedAt.toISOString(),
       previousPriceNgn: previous?.priceNgn ?? null,
-      changePct: previous && previous.priceNgn > 0 ? +(((latest.priceNgn - previous.priceNgn) / previous.priceNgn) * 100).toFixed(1) : null,
+      changePct:
+        previous && previous.priceNgn > 0
+          ? +(((latest.priceNgn - previous.priceNgn) / previous.priceNgn) * 100).toFixed(1)
+          : null,
+      _tier: 0,
     }));
-    return { items, lastUpdated: rows[0]?.observedAt ?? null };
+
+    const feedItems = feed.items.map((item) => ({
+      ...item,
+      _tier: item.priceType === 'Global Benchmark' ? 2 : 1,
+    }));
+
+    const combined = [...adminItems, ...feedItems].map((item) => ({
+      ...item,
+      matchesFarmer: farmerCommodities.some((fc) => commoditiesMatch(fc, item.commodity)),
+    }));
+
+    const availableCommodities = Array.from(new Set(combined.map((i) => i.commodity))).sort((a, b) =>
+      a.localeCompare(b),
+    );
+    const hasFarmerCropMatch = combined.some((i) => i.matchesFarmer);
+
+    let filtered = combined;
+    if (commodity?.trim()) {
+      filtered = combined.filter((i) => commoditiesMatch(commodity, i.commodity));
+    } else if (mineOnly && farmerCommodities.length && hasFarmerCropMatch) {
+      filtered = combined.filter((i) => i.matchesFarmer);
+    }
+
+    const stateLower = farmerState?.toLowerCase();
+    filtered.sort((a, b) => {
+      if (a.matchesFarmer !== b.matchesFarmer) return a.matchesFarmer ? -1 : 1;
+      const aStateHit = !!stateLower && a.state?.toLowerCase() === stateLower;
+      const bStateHit = !!stateLower && b.state?.toLowerCase() === stateLower;
+      if (aStateHit !== bStateHit) return aStateHit ? -1 : 1;
+      if (a._tier !== b._tier) return a._tier - b._tier;
+      return Date.parse(b.observedAt) - Date.parse(a.observedAt);
+    });
+
+    const items = filtered.map(({ _tier, ...rest }) => rest);
+    const sources = Array.from(new Set(items.map((i) => i.source)));
+    const dates = items.map((i) => Date.parse(i.observedAt)).filter((t) => !isNaN(t));
+    const lastUpdated = dates.length ? new Date(Math.max(...dates)).toISOString() : feed.lastUpdated;
+
+    return {
+      items,
+      farmerCommodities,
+      farmerState,
+      hasFarmerCropMatch,
+      availableCommodities,
+      sources,
+      fxRateUsdNgn: feed.fxRateUsdNgn,
+      lastUpdated,
+    };
   }
 
   /** Indicative matching against farm size, commodity and state. Never a guarantee of approval. */

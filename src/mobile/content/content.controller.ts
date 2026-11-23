@@ -42,8 +42,12 @@ export class MobileContentController {
   }
 
   @Get('market/prices')
-  prices(@Query('commodity') commodity?: string) {
-    return this.content.marketPrices(commodity);
+  prices(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Query('commodity') commodity?: string,
+    @Query('mine') mine?: string,
+  ) {
+    return this.content.marketPrices(a, commodity, mine === 'true');
   }
 
   @Get('opportunities')
