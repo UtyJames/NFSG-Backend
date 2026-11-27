@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
@@ -11,13 +11,18 @@ import {
 } from '../common/mobile-auth.guard';
 import {
   AssistDto,
+  BiometricSettingDto,
   ClaimDto,
   CompleteOnboardingDto,
   LookupDto,
   OtpRequestDto,
   OtpVerifyDto,
+  PinLoginDto,
+  PinSetupDto,
   PreferencesDto,
   RefreshDto,
+  RegisterStartDto,
+  UpdateAvatarDto,
 } from '../dto/mobile.dto';
 import { MobileAuthService } from './mobile-auth.service';
 
@@ -46,6 +51,18 @@ export class MobileAuthController {
   @ApiOperation({ summary: 'Verify OTP, identify database role/category, and receive session tokens' })
   verifyOtp(@Body() body: OtpVerifyDto, @Req() req: Request) {
     return this.auth.verifyOtp(body.challengeId, body.code, clientIp(req));
+  }
+
+  @Post('register/start')
+  @ApiOperation({ summary: 'Start shared registration with role selection and role-based OTP delivery' })
+  registerStart(@Body() body: RegisterStartDto, @Req() req: Request) {
+    return this.auth.registerStart(body, clientIp(req));
+  }
+
+  @Post('pin/login')
+  @ApiOperation({ summary: 'Sign in using configured access PIN after prior OTP verification' })
+  pinLogin(@Body() body: PinLoginDto, @Req() req: Request) {
+    return this.auth.pinLogin(body, clientIp(req));
   }
 
   @Post('refresh')
@@ -87,6 +104,12 @@ export class MobileMeController {
     return this.auth.updatePreferences(account, body.dashboardPrefs);
   }
 
+  @Patch('avatar')
+  @ApiOperation({ summary: 'Update the signed-in user profile avatar image' })
+  updateAvatar(@CurrentMobileAccount() account: AuthedMobileAccount, @Body() body: UpdateAvatarDto) {
+    return this.auth.updateAvatar(account, body.avatarUrl);
+  }
+
   @Post('claim')
   @ApiOperation({ summary: 'Prove ownership of an existing farmer record with NIN, VIN, or Member ID' })
   claim(@CurrentMobileAccount() account: AuthedMobileAccount, @Body() body: ClaimDto) {
@@ -103,5 +126,29 @@ export class MobileMeController {
   @ApiOperation({ summary: 'Complete role-specific onboarding without altering verified database role' })
   completeOnboarding(@CurrentMobileAccount() account: AuthedMobileAccount, @Body() body: CompleteOnboardingDto) {
     return this.auth.completeOnboarding(account, body);
+  }
+
+  @Get('security')
+  @ApiOperation({ summary: 'Get PIN and biometric sign-in configuration status' })
+  getSecurity(@CurrentMobileAccount() account: AuthedMobileAccount) {
+    return this.auth.getSecurityStatus(account);
+  }
+
+  @Post('security/pin')
+  @ApiOperation({ summary: 'Set or change optional access PIN (hashed server-side)' })
+  setPin(@CurrentMobileAccount() account: AuthedMobileAccount, @Body() body: PinSetupDto) {
+    return this.auth.setPin(account, body.pin, body.currentPin);
+  }
+
+  @Delete('security/pin')
+  @ApiOperation({ summary: 'Disable/remove access PIN' })
+  removePin(@CurrentMobileAccount() account: AuthedMobileAccount) {
+    return this.auth.removePin(account);
+  }
+
+  @Patch('security/biometrics')
+  @ApiOperation({ summary: 'Enable or disable biometric sign-in preference' })
+  setBiometrics(@CurrentMobileAccount() account: AuthedMobileAccount, @Body() body: BiometricSettingDto) {
+    return this.auth.setBiometricEnabled(account, body.enabled);
   }
 }

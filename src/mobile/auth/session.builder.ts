@@ -47,6 +47,8 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
     (account.role === 'WARD_AGENT' && !!account.wardAgent) ||
     (account.role === 'LGA_COORDINATOR' && !!account.lgaCoordinator) ||
     (account.role === 'SUPPLIER' && !!account.supplier) ||
+    (account.role === 'AGRO_DEALER' && !!account.agroDealer) ||
+    (account.role === 'OFF_TAKER' && !!account.offTaker) ||
     (account.role === 'DISTRIBUTOR' && !!account.distributor) ||
     ((account.role === 'STAFF' || account.role === 'SUPER_ADMIN') && !!account.adminUser);
 
@@ -56,9 +58,16 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
       phoneNumber: account.phoneNumber,
       email: account.email,
       maskedEmail: maskEmail(account.email),
+      fullName: account.fullName,
+      state: account.state,
+      lga: account.lga,
+      intendedRole: account.intendedRole,
       role: account.role,
       status: account.status,
       avatarUrl: account.avatarUrl,
+      hasPin: !!account.pinHash,
+      pinUpdatedAt: account.pinUpdatedAt,
+      biometricEnabled: account.biometricEnabled,
       onboardingCompletedAt: account.onboardingCompletedAt,
       onboardingRequired: onboarding.required,
       hasLinkedRecord,
@@ -133,23 +142,100 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
 
   if (account.role === 'SUPPLIER') {
     const s = account.supplier;
+    const productCount = s ? await prisma.supplierProduct.count({ where: { supplierId: s.id } }) : 0;
     return {
       ...base,
       supplier: s && {
+        id: s.id,
         supplierId: s.supplierId,
+        supplierType: s.supplierType,
         repName: s.repName,
         companyName: s.companyName,
         rcNumber: s.rcNumber,
         phoneNumber: s.phoneNumber,
         email: s.email,
+        state: s.state,
+        lga: s.lga,
+        description: s.description,
+        logoUrl: s.logoUrl,
         inputAvailable: s.inputAvailable,
         address: s.address,
         regulatoryBody: s.regulatoryBody,
         regulatoryBodyRegNumber: s.regulatoryBodyRegNumber,
         taxNumber: s.taxNumber,
         fissCertificateUrl: s.fissCertificateUrl,
+        isDraft: s.isDraft,
+        submittedAt: s.submittedAt,
+        productCount,
         registrationStatus: s.status,
-        adminNote: s.status === 'DECLINED' ? s.adminNote : null,
+        adminNote: s.status === 'DECLINED' || s.status === 'INFO_REQUESTED' ? s.adminNote : null,
+      },
+    };
+  }
+
+  if (account.role === 'AGRO_DEALER') {
+    const a = account.agroDealer;
+    return {
+      ...base,
+      agroDealer: a && {
+        id: a.id,
+        agroDealerId: a.agroDealerId,
+        businessName: a.businessName,
+        businessType: a.businessType,
+        ownerName: a.ownerName,
+        phoneNumber: a.phoneNumber,
+        email: a.email,
+        businessAddress: a.businessAddress,
+        state: a.state,
+        lga: a.lga,
+        hasNin: !!a.nin,
+        cacNumber: a.cacNumber,
+        description: a.description,
+        logoUrl: a.logoUrl,
+        productCategories: a.productCategories,
+        supportingDocs: a.supportingDocs,
+        isDraft: a.isDraft,
+        submittedAt: a.submittedAt,
+        registrationStatus: a.status,
+        adminNote: a.status === 'DECLINED' || a.status === 'INFO_REQUESTED' ? a.adminNote : null,
+      },
+    };
+  }
+
+  if (account.role === 'OFF_TAKER') {
+    const o = account.offTaker;
+    const [warehouseCount, requirementCount, requestCount] = o
+      ? await Promise.all([
+          prisma.offTakerWarehouse.count({ where: { offTakerId: o.id } }),
+          prisma.offTakerCommodityRequirement.count({ where: { offTakerId: o.id } }),
+          prisma.procurementRequest.count({ where: { offTakerId: o.id } }),
+        ])
+      : [0, 0, 0];
+    return {
+      ...base,
+      offTaker: o && {
+        id: o.id,
+        offTakerId: o.offTakerId,
+        companyName: o.companyName,
+        companyType: o.companyType,
+        cacNumber: o.cacNumber,
+        contactName: o.contactName,
+        contactRole: o.contactRole,
+        officialEmail: o.officialEmail,
+        phoneNumber: o.phoneNumber,
+        companyAddress: o.companyAddress,
+        state: o.state,
+        lga: o.lga,
+        description: o.description,
+        logoUrl: o.logoUrl,
+        supportingDocs: o.supportingDocs,
+        isDraft: o.isDraft,
+        submittedAt: o.submittedAt,
+        warehouseCount,
+        requirementCount,
+        requestCount,
+        registrationStatus: o.status,
+        adminNote: o.status === 'DECLINED' || o.status === 'INFO_REQUESTED' ? o.adminNote : null,
       },
     };
   }
@@ -181,6 +267,17 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
   let missing: string[] = [];
   let farmStats = { total: 0, verified: 0, pending: 0, verifiedAreaHa: 0, withLocation: 0 };
   let existingFarms: { id: string; name: string; commodity: string; status: string; measuredAreaHa: number | null; declaredAreaHa: number | null }[] = [];
+  let assignedWardAgent: {
+    id: string;
+    agentId: string;
+    fullName: string;
+    ward: string | null;
+    lga: string;
+    state: string;
+    avatarUrl: string | null;
+    assignedAt?: string;
+    note?: string | null;
+  } | null = null;
 
   if (!f) {
     stage =
@@ -190,11 +287,58 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
           ? 'ASSISTANCE_REQUESTED'
           : 'REGISTRATION_REQUIRED';
   } else {
-    const farms = await prisma.farm.findMany({
-      where: { farmerId: f.id },
-      select: { id: true, name: true, commodity: true, status: true, verifiedAreaHa: true, measuredAreaHa: true, declaredAreaHa: true, latitude: true },
-      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-    });
+    const [farms, explicitAssignment] = await Promise.all([
+      prisma.farm.findMany({
+        where: { farmerId: f.id },
+        select: { id: true, name: true, commodity: true, status: true, verifiedAreaHa: true, measuredAreaHa: true, declaredAreaHa: true, latitude: true },
+        orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+      }),
+      prisma.farmerAgentAssignment.findUnique({
+        where: { farmerId: f.id },
+        include: {
+          wardAgent: {
+            include: { mobileAccount: { select: { avatarUrl: true } } },
+          },
+        },
+      }),
+    ]);
+
+    if (explicitAssignment?.wardAgent) {
+      const a = explicitAssignment.wardAgent;
+      assignedWardAgent = {
+        id: a.id,
+        agentId: a.agentId,
+        fullName: a.fullName,
+        ward: a.ward,
+        lga: a.lgaJurisdiction,
+        state: a.state,
+        avatarUrl: a.mobileAccount?.avatarUrl ?? null,
+        assignedAt: explicitAssignment.assignedAt.toISOString(),
+        note: explicitAssignment.note ?? null,
+      };
+    } else if (f.state && f.lga && f.ward) {
+      const wardAgent = await prisma.wardAgent.findFirst({
+        where: {
+          state: { equals: f.state.trim(), mode: 'insensitive' },
+          lgaJurisdiction: { equals: f.lga.trim(), mode: 'insensitive' },
+          ward: { equals: f.ward.trim(), mode: 'insensitive' },
+          status: 'APPROVED',
+        },
+        include: { mobileAccount: { select: { avatarUrl: true } } },
+        orderBy: { createdAt: 'asc' },
+      });
+      if (wardAgent) {
+        assignedWardAgent = {
+          id: wardAgent.id,
+          agentId: wardAgent.agentId,
+          fullName: wardAgent.fullName,
+          ward: wardAgent.ward,
+          lga: wardAgent.lgaJurisdiction,
+          state: wardAgent.state,
+          avatarUrl: wardAgent.mobileAccount?.avatarUrl ?? null,
+        };
+      }
+    }
     existingFarms = farms.map((x) => ({
       id: x.id,
       name: x.name,
@@ -251,6 +395,7 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
       registrationStatus: f.status,
       category: f.category,
       registeredAt: f.createdAt,
+      assignedWardAgent,
     },
     registration: {
       stage,

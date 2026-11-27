@@ -45,8 +45,18 @@ export class MobileMessagingController {
   constructor(private readonly messaging: MessagingService) {}
 
   @Get('contacts/eligible')
-  eligibleContacts(@CurrentMobileAccount() a: AuthedMobileAccount) {
-    return this.messaging.eligibleContacts(a);
+  eligibleContacts(@CurrentMobileAccount() a: AuthedMobileAccount, @Query('search') search?: string) {
+    return this.messaging.eligibleContacts(a, search);
+  }
+
+  @Get('profiles/:entityType/:entityId')
+  publicProfile(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('entityType') entityType: string,
+    @Param('entityId') entityId: string,
+    @Req() req: Request,
+  ) {
+    return this.messaging.getPublicProfile(a, entityType, entityId, clientIp(req));
   }
 
   @Get('unread-summary')

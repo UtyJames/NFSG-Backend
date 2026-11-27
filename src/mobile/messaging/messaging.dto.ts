@@ -1,5 +1,26 @@
 import { Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
+
+export class SharedContactDto {
+  @IsIn(['FARMER', 'WARD_AGENT', 'LGA_COORDINATOR', 'SUPPLIER', 'DISTRIBUTOR', 'ADMIN'])
+  entityType: 'FARMER' | 'WARD_AGENT' | 'LGA_COORDINATOR' | 'SUPPLIER' | 'DISTRIBUTOR' | 'ADMIN';
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  entityId: string;
+}
 
 export class CreateConversationDto {
   @IsIn(['FARMER', 'WARD_AGENT', 'LGA_COORDINATOR', 'SUPPLIER', 'DISTRIBUTOR', 'ADMIN'])
@@ -23,8 +44,8 @@ export class CreateConversationDto {
 
 export class SendMessageDto {
   @IsOptional()
-  @IsIn(['TEXT', 'IMAGE', 'DOCUMENT', 'VOICE_NOTE'])
-  kind?: 'TEXT' | 'IMAGE' | 'DOCUMENT' | 'VOICE_NOTE';
+  @IsIn(['TEXT', 'IMAGE', 'DOCUMENT', 'VOICE_NOTE', 'CONTACT_CARD'])
+  kind?: 'TEXT' | 'IMAGE' | 'DOCUMENT' | 'VOICE_NOTE' | 'CONTACT_CARD';
 
   @IsOptional()
   @IsString()
@@ -40,6 +61,11 @@ export class SendMessageDto {
   @IsString()
   @MaxLength(120)
   clientId?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SharedContactDto)
+  sharedContact?: SharedContactDto;
 }
 
 export class ListMessagesQueryDto {

@@ -778,6 +778,75 @@ export class MailService {
     });
   }
 
+  // ─── 8. Off-Taker Procurement Request Notification ───────────────────────
+
+  async sendProcurementRequestNotification(data: {
+    requestCode: string;
+    offTakerId: string;
+    companyName: string;
+    contactName: string;
+    officialEmail: string;
+    phoneNumber: string;
+    commodity: string;
+    quantity: number;
+    unit: string;
+    qualityRequirements?: string | null;
+    variety?: string | null;
+    moistureContent?: string | null;
+    deliveryAddress?: string | null;
+    deliveryPeriod?: string | null;
+    notes?: string | null;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const to = this.config.get<string>('PROCUREMENT_NOTIFY_EMAIL') || 'dpo@farmerssupportgroup.com';
+    const subject = `NFSG Procurement Request ${data.requestCode} – ${data.commodity} (${data.quantity} ${data.unit})`;
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head><meta charset="utf-8"><title>${subject}</title></head>
+      <body style="margin:0;padding:24px;background:#f6f5f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1f2937;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:14px;border:1px solid #e5e7eb;overflow:hidden;">
+          <tr><td style="background:#123d2a;padding:24px;color:#ffffff;">
+            <h2 style="margin:0;font-size:20px;">New Off-Taker Procurement Request</h2>
+            <p style="margin:6px 0 0;color:#bbf7d0;font-size:13px;">Reference: ${data.requestCode}</p>
+          </td></tr>
+          <tr><td style="padding:24px;">
+            <p style="margin:0 0 12px;"><strong>Company:</strong> ${data.companyName} (${data.offTakerId})</p>
+            <p style="margin:0 0 12px;"><strong>Contact:</strong> ${data.contactName} • ${data.phoneNumber} • ${data.officialEmail}</p>
+            <hr style="border:none;border-top:1px solid #e5e7eb;margin:16px 0;" />
+            <p style="margin:0 0 8px;"><strong>Commodity:</strong> ${data.commodity}</p>
+            <p style="margin:0 0 8px;"><strong>Quantity:</strong> ${data.quantity} ${data.unit}</p>
+            ${data.variety ? `<p style="margin:0 0 8px;"><strong>Variety:</strong> ${data.variety}</p>` : ''}
+            ${data.qualityRequirements ? `<p style="margin:0 0 8px;"><strong>Quality / Grade:</strong> ${data.qualityRequirements}</p>` : ''}
+            ${data.moistureContent ? `<p style="margin:0 0 8px;"><strong>Moisture Content:</strong> ${data.moistureContent}</p>` : ''}
+            ${data.deliveryAddress ? `<p style="margin:0 0 8px;"><strong>Delivery Location:</strong> ${data.deliveryAddress}</p>` : ''}
+            ${data.deliveryPeriod ? `<p style="margin:0 0 8px;"><strong>Delivery Period / Frequency:</strong> ${data.deliveryPeriod}</p>` : ''}
+            ${data.notes ? `<p style="margin:0 0 8px;"><strong>Additional Notes:</strong> ${data.notes}</p>` : ''}
+          </td></tr>
+          ${this.getEmailFooterHtml()}
+        </table>
+      </body>
+      </html>
+    `;
+    try {
+      const { error } = await this.resend.emails.send({
+        from: this.from,
+        to,
+        subject,
+        html,
+      });
+      if (error) {
+        const msg = JSON.stringify(error);
+        this.logger.warn(`Procurement email failed to ${to}: ${msg}`);
+        return { ok: false, error: msg };
+      }
+      return { ok: true };
+    } catch (err) {
+      const msg = (err as Error).message || 'Email delivery error';
+      this.logger.error(`Procurement mail error: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  }
+
   // ─── Internal Helper ──────────────────────────────────────────────────────
 
   private async sendMail(opts: { to: string; subject: string; html: string }): Promise<boolean> {

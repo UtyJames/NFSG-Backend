@@ -21,6 +21,7 @@ enum RegistrationStatus {
   PENDING
   APPROVED
   DECLINED
+  INFO_REQUESTED
 }
 
 enum AdminRole {
@@ -91,6 +92,7 @@ model Farmer {
   // Mobile app relations (no columns added to this table)
   mobileAccount    MobileAccount?
   farms            Farm[]
+  agentAssignment  FarmerAgentAssignment?
 
   @@index([phoneNumber])
   @@index([memberId])
@@ -109,18 +111,25 @@ model Supplier {
   supplierId              String             @unique // NFSG-SUP/2026/XXXX
   verificationCode        String             @unique
 
+  supplierType            String?            // INDIVIDUAL | REGISTERED_BUSINESS | COOPERATIVE | COMPANY
   repName                 String
   phoneNumber             String
   email                   String
-  nin                     String
+  nin                     String?
   companyName             String
-  rcNumber                String             @unique
-  regulatoryBody          String
-  regulatoryBodyRegNumber String
+  rcNumber                String?            @unique
+  regulatoryBody          String?
+  regulatoryBodyRegNumber String?
   inputAvailable          String[]           // stored as array
   fissCertificateUrl      String?            // Cloudflare R2 URL
-  taxNumber               String
-  address                 String
+  taxNumber               String?
+  address                 String?
+  state                   String?
+  lga                     String?
+  description             String?
+  logoUrl                 String?
+  isDraft                 Boolean            @default(false)
+  submittedAt             DateTime?
 
   status                  RegistrationStatus @default(PENDING)
   adminNote               String?
@@ -130,6 +139,7 @@ model Supplier {
 
   // Mobile app relation (no columns added to this table)
   mobileAccount           MobileAccount?
+  products                SupplierProduct[]
 
   @@index([phoneNumber])
   @@index([rcNumber])
@@ -245,6 +255,7 @@ model WardAgent {
   updatedAt          DateTime           @updatedAt
 
   mobileAccount      MobileAccount?
+  assignedFarmers    FarmerAgentAssignment[]
 
   @@index([phoneNumber])
   @@index([verificationCode])
@@ -262,6 +273,8 @@ enum MobileRole {
   LGA_COORDINATOR
   SUPPLIER
   DISTRIBUTOR
+  AGRO_DEALER
+  OFF_TAKER
   STAFF
   SUPER_ADMIN
 }
@@ -311,10 +324,17 @@ model MobileAccount {
   phoneNumber      String?             @unique // E.164, e.g. +2348012345678 (optional for email-only admin users)
   email            String
   emailVerifiedAt  DateTime?
+  fullName         String?
+  state            String?
+  lga              String?
+  intendedRole     MobileRole?
   role             MobileRole          @default(FARMER)
   status           MobileAccountStatus @default(ACTIVE)
   avatarUrl        String?
   onboardingCompletedAt DateTime?
+  pinHash          String?
+  pinUpdatedAt     DateTime?
+  biometricEnabled Boolean             @default(false)
 
   farmerId         String?             @unique
   farmer           Farmer?             @relation(fields: [farmerId], references: [id], onDelete: SetNull)
@@ -326,6 +346,10 @@ model MobileAccount {
   supplier         Supplier?           @relation(fields: [supplierId], references: [id], onDelete: SetNull)
   distributorId    String?             @unique
   distributor      Distributor?        @relation(fields: [distributorId], references: [id], onDelete: SetNull)
+  agroDealerId     String?             @unique
+  agroDealer       AgroDealer?         @relation(fields: [agroDealerId], references: [id], onDelete: SetNull)
+  offTakerId       String?             @unique
+  offTaker         OffTaker?           @relation(fields: [offTakerId], references: [id], onDelete: SetNull)
   adminUserId      String?             @unique
   adminUser        AdminUser?          @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
 
@@ -357,13 +381,15 @@ model MobileAccount {
 }
 
 model MobileOtpChallenge {
-  id             String    @id @default(cuid())
-  identifierType String    @default("PHONE") // PHONE | EMAIL
-  identifier     String    @default("")      // E.164 phone or lowercased email
-  phoneNumber    String?
-  email          String
-  emailSource    String    // RECORD | ACCOUNT | USER_PROVIDED
-  codeHash       String
+  id                String    @id @default(cuid())
+  identifierType    String    @default("PHONE") // PHONE | EMAIL
+  identifier        String    @default("")      // E.164 phone or lowercased email
+  phoneNumber       String?
+  email             String
+  emailSource       String    // RECORD | ACCOUNT | USER_PROVIDED | SMS
+  purpose           String    @default("AUTH")  // AUTH | REGISTER
+  registrationDraft Json?
+  codeHash          String
   expiresAt      DateTime
   attempts       Int       @default(0)
   maxAttempts    Int       @default(5)
@@ -549,6 +575,7 @@ enum ConversationType {
   FARMER_AGENT
   ASSIGNMENT
   AGENT_COORDINATOR
+  FARMER_COORDINATOR
   FARMER_ORGANISATION
   ADMIN_SUPPORT
 }
@@ -559,6 +586,7 @@ enum MessageKind {
   DOCUMENT
   VOICE_NOTE
   CALL_EVENT
+  CONTACT_CARD
   SYSTEM
 }
 
@@ -719,5 +747,215 @@ model MessagingAuditLog {
   @@index([actorAccountId, createdAt(sort: Desc)])
   @@index([conversationId, createdAt(sort: Desc)])
   @@map("mobile_messaging_audit_logs")
+}
+
+model FarmerAgentAssignment {
+  id                  String    @id @default(cuid())
+  farmerId            String    @unique
+  farmer              Farmer    @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+  wardAgentId         String
+  wardAgent           WardAgent @relation(fields: [wardAgentId], references: [id], onDelete: Cascade)
+  assignedByAccountId String
+  note                String?
+  assignedAt          DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([wardAgentId])
+  @@map("mobile_farmer_agent_assignments")
+}
+
+// ===============================================================================
+//  SUPPLIER PRODUCTS, AGRO-DEALERS, AND OFF-TAKERS
+// ===============================================================================
+
+model SupplierProduct {
+  id                String             @id @default(cuid())
+  supplierId        String
+  supplier          Supplier           @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  name              String
+  category          String
+  images            Json?              // string[] of uploaded URLs
+  description       String?
+  composition       String?
+  availableQuantity Float?
+  unit              String?
+  packaging         String?
+  priceNgn          Float?
+  nafdacNumber      String?
+  regulatoryDocs    Json?              // { label?: string; url: string }[]
+  certifications    String?
+
+  isSeed            Boolean            @default(false)
+  seedName          String?
+  cropType          String?
+  variety           String?
+  seedCategory      String?
+  seedSource        String?
+  nascCertDetails   String?
+  germinationRate   Float?
+  purityRate        Float?
+
+  status            RegistrationStatus @default(PENDING)
+  adminNote         String?
+  reviewedAt        DateTime?
+  reviewedBy        String?
+
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@index([supplierId])
+  @@index([status])
+  @@map("supplier_products")
+}
+
+model AgroDealer {
+  id                String             @id @default(cuid())
+  agroDealerId      String             @unique // NFSG-AGD/2026/XXXX
+  verificationCode  String             @unique
+
+  businessName      String
+  businessType      String?            // RETAILER | DISTRIBUTOR | COOPERATIVE | WHOLESALER | OTHER
+  ownerName         String
+  phoneNumber       String
+  email             String
+  businessAddress   String?
+  state             String
+  lga               String
+  nin               String?
+  cacNumber         String?
+  description       String?
+  logoUrl           String?
+  productCategories String[]           @default([])
+  supportingDocs    Json?              // { type: string; url: string; label?: string }[]
+
+  isDraft           Boolean            @default(false)
+  submittedAt       DateTime?
+  status            RegistrationStatus @default(PENDING)
+  adminNote         String?
+
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  mobileAccount     MobileAccount?
+
+  @@index([phoneNumber])
+  @@index([email])
+  @@index([status])
+  @@map("agro_dealers")
+}
+
+model OffTaker {
+  id                    String                         @id @default(cuid())
+  offTakerId            String                         @unique // NFSG-OFT/2026/XXXX
+  verificationCode      String                         @unique
+
+  companyName           String
+  companyType           String?                        // PROCESSOR | MANUFACTURER | DISTRIBUTOR | EXPORTER | AGGREGATOR | OTHER
+  cacNumber             String?
+  contactName           String
+  contactRole           String?
+  officialEmail         String
+  phoneNumber           String
+  companyAddress        String?
+  state                 String
+  lga                   String
+  description           String?
+  logoUrl               String?
+  supportingDocs        Json?                          // { type: string; url: string; label?: string }[]
+
+  isDraft               Boolean                        @default(false)
+  submittedAt           DateTime?
+  status                RegistrationStatus             @default(PENDING)
+  adminNote             String?
+
+  createdAt             DateTime                       @default(now())
+  updatedAt             DateTime                       @updatedAt
+
+  mobileAccount         MobileAccount?
+  warehouses            OffTakerWarehouse[]
+  commodityRequirements OffTakerCommodityRequirement[]
+  procurementRequests   ProcurementRequest[]
+
+  @@index([phoneNumber])
+  @@index([officialEmail])
+  @@index([status])
+  @@map("off_takers")
+}
+
+model OffTakerWarehouse {
+  id                   String               @id @default(cuid())
+  offTakerId           String
+  offTaker             OffTaker             @relation(fields: [offTakerId], references: [id], onDelete: Cascade)
+
+  name                 String
+  address              String
+  state                String
+  lga                  String
+  contactName          String
+  contactPhone         String
+  deliveryInstructions String?
+
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  procurementRequests  ProcurementRequest[]
+
+  @@index([offTakerId])
+  @@map("off_taker_warehouses")
+}
+
+model OffTakerCommodityRequirement {
+  id                   String   @id @default(cuid())
+  offTakerId           String
+  offTaker             OffTaker @relation(fields: [offTakerId], references: [id], onDelete: Cascade)
+
+  commodity            String
+  requiredQuantity     Float
+  unit                 String
+  requiredGrade        String?
+  variety              String?
+  rawMaterialSpecs     String?
+  moistureContent      String?
+  preferredWarehouseId String?
+  deliveryPeriod       String?
+  notes                String?
+
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([offTakerId])
+  @@map("off_taker_commodity_requirements")
+}
+
+model ProcurementRequest {
+  id                  String             @id @default(cuid())
+  requestCode         String             @unique // NFSG-PRQ/2026/XXXX
+  offTakerId          String
+  offTaker            OffTaker           @relation(fields: [offTakerId], references: [id], onDelete: Cascade)
+  warehouseId         String?
+  warehouse           OffTakerWarehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+
+  commodity           String
+  quantity            Float
+  unit                String
+  qualityRequirements String?
+  variety             String?
+  moistureContent     String?
+  deliveryAddress     String?
+  deliveryPeriod      String?
+  notes               String?
+
+  status              String             @default("SUBMITTED") // SUBMITTED | UNDER_REVIEW | MATCHED | FULFILLED | CANCELLED
+  emailSentAt         DateTime?
+  emailError          String?
+  adminNote           String?
+
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  @@index([offTakerId, createdAt(sort: Desc)])
+  @@index([status])
+  @@map("procurement_requests")
 }
 

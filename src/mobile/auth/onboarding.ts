@@ -122,22 +122,53 @@ export function evaluateOnboarding(account: AuthedMobileAccount): OnboardingStat
 
   if (role === 'SUPPLIER') {
     const s = account.supplier;
-    if (!s) return finish([item('record', 'Existing supplier registration', null), profilePicture(account)]);
+    if (!s) return finish([item('record', 'Supplier profile', null)]);
     return finish([
-      item('repName', 'Representative name', s.repName),
+      item('supplierType', 'Supplier type', s.supplierType || 'COMPANY'),
+      item('companyName', 'Business / supplier name', s.companyName),
+      item('repName', 'Contact person full name', s.repName),
       item('phoneNumber', 'Phone number', s.phoneNumber),
-      item('email', 'Email address', s.email),
-      item('nin', 'National Identification Number (NIN)', s.nin),
-      item('companyName', 'Company name', s.companyName),
-      item('rcNumber', 'CAC RC number', s.rcNumber),
-      item('regulatoryBody', 'Regulatory body', s.regulatoryBody),
-      item('regulatoryBodyRegNumber', 'Regulatory body registration number', s.regulatoryBodyRegNumber),
-      item('taxNumber', 'Tax identification number', s.taxNumber),
-      item('inputAvailable', 'Inputs supplied', s.inputAvailable),
+      item('email', 'Business email', s.email),
+      item('state', 'State', s.state || s.address),
+      item('lga', 'Local government area', s.lga || s.address),
       item('address', 'Business address', s.address),
-      item('fissCertificateUrl', 'FISS certificate', s.fissCertificateUrl),
+      item('submitted', 'Profile submitted for review', !s.isDraft),
       contact(account, s.phoneNumber),
-      profilePicture(account),
+    ]);
+  }
+
+  if (role === 'AGRO_DEALER') {
+    const a = account.agroDealer;
+    if (!a) return finish([item('record', 'Agro-Dealer business profile', null)]);
+    return finish([
+      item('businessName', 'Business / store name', a.businessName),
+      item('businessType', 'Business type', a.businessType),
+      item('ownerName', 'Owner / primary contact name', a.ownerName),
+      item('phoneNumber', 'Phone number', a.phoneNumber),
+      item('email', 'Email address', a.email),
+      item('businessAddress', 'Business address', a.businessAddress),
+      item('state', 'State', a.state),
+      item('lga', 'Local government area', a.lga),
+      item('productCategories', 'Product categories', a.productCategories),
+      item('submitted', 'Profile submitted for review', !a.isDraft),
+      contact(account, a.phoneNumber),
+    ]);
+  }
+
+  if (role === 'OFF_TAKER') {
+    const o = account.offTaker;
+    if (!o) return finish([item('record', 'Off-Taker company profile', null)]);
+    return finish([
+      item('companyName', 'Company / organisation name', o.companyName),
+      item('companyType', 'Company type / industry', o.companyType),
+      item('contactName', 'Contact person full name', o.contactName),
+      item('officialEmail', 'Official email address', o.officialEmail),
+      item('phoneNumber', 'Phone number', o.phoneNumber),
+      item('companyAddress', 'Company address', o.companyAddress),
+      item('state', 'State', o.state),
+      item('lga', 'Local government area', o.lga),
+      item('submitted', 'Profile submitted for review', !o.isDraft),
+      contact(account, o.phoneNumber),
     ]);
   }
 

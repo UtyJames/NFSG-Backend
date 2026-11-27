@@ -5,7 +5,14 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { FarmersService } from '../../farmers/farmers.service';
 import { MobileTokenService } from '../common/mobile-token.service';
 import { AuthedMobileAccount, mobileAccountInclude } from '../common/mobile-auth.guard';
-import { isValidPolygon, polygonMetrics, sqmToHa } from '../common/geo.util';
+import {
+  deduplicateVertices,
+  findSelfIntersections,
+  isValidPolygon,
+  polygonMetrics,
+  sqmToAcres,
+  sqmToHa,
+} from '../common/geo.util';
 import { buildSession } from '../auth/session.builder';
 import { normalizePhone } from '../common/phone.util';
 import {
@@ -213,7 +220,16 @@ export class MobileFarmerService {
       },
       include: this.farmInclude,
     });
-    return { measurement: m, farm: updated };
+    return {
+      measurement: m,
+      farm: updated,
+      metrics: {
+        areaSqm: m.areaSqm,
+        areaHa: sqmToHa(m.areaSqm),
+        areaAcres: sqmToAcres(m.areaSqm),
+        perimeterM: m.perimeterM,
+      },
+    };
   }
 
   async submitFarm(account: AuthedMobileAccount, id: string) {
@@ -240,6 +256,14 @@ export async function saveMeasurement(
   dto: MeasurementDto,
 ) {
   if (!isValidPolygon(dto.polygon)) throw new BadRequestException('Boundary must contain at least 3 valid points');
+  const { cleaned } = deduplicateVertices(dto.polygon, 0.5);
+  if (cleaned.length < 3) {
+    throw new BadRequestException('Boundary must contain at least 3 distinct corners');
+  }
+  const selfInt = findSelfIntersections(cleaned);
+  if (selfInt.count > 0) {
+    throw new BadRequestException('Farm boundary crosses itself. Please fix the crossing corners before saving.');
+  }
   if (dto.clientId) {
     const existing = await prisma.farmMeasurement.findUnique({ where: { clientId: dto.clientId } });
     if (existing) {
@@ -247,7 +271,7 @@ export async function saveMeasurement(
       return existing;
     }
   }
-  const { areaSqm, perimeterM } = polygonMetrics(dto.polygon);
+  const { areaSqm, perimeterM } = polygonMetrics(cleaned);
   if (areaSqm < 10) throw new BadRequestException('The measured area is too small. Walk the full boundary of the farm.');
   if (areaSqm > 100_000 * 10_000) throw new BadRequestException('The measured area is unrealistically large');
   return prisma.farmMeasurement.create({
@@ -258,10 +282,10 @@ export async function saveMeasurement(
       method: dto.method ?? 'GPS_WALK',
       areaSqm,
       perimeterM,
-      polygon: dto.polygon,
+      polygon: cleaned,
       rawTrack: dto.rawTrack ?? undefined,
       avgAccuracyM: dto.avgAccuracyM,
-      pointCount: dto.polygon.length,
+      pointCount: cleaned.length,
       startedAt: dto.startedAt ? new Date(dto.startedAt) : undefined,
       completedAt: dto.completedAt ? new Date(dto.completedAt) : undefined,
       clientId: dto.clientId,

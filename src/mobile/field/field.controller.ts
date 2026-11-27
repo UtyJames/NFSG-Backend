@@ -2,7 +2,7 @@ import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/co
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
 import { AuthedMobileAccount, CurrentMobileAccount, MobileAuthGuard, MobileRoles } from '../common/mobile-auth.guard';
-import { FieldVisitDto, PageQueryDto } from '../dto/mobile.dto';
+import { AssignWardAgentDto, FieldVisitDto, PageQueryDto } from '../dto/mobile.dto';
 import { LgaCoordinatorService, WardAgentService } from './field.service';
 
 @ApiTags('Mobile Ward Agent')
@@ -57,5 +57,12 @@ export class LgaCoordinatorController {
   }
   @Get('agents') agents(@CurrentMobileAccount() a: AuthedMobileAccount) {
     return this.svc.agents(a);
+  }
+  @Post('farmers/:id/assign-agent') assignAgent(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') farmerId: string,
+    @Body() body: AssignWardAgentDto,
+  ) {
+    return this.svc.assignWardAgentToFarmer(a, farmerId, body);
   }
 }

@@ -44,6 +44,87 @@ export class OtpVerifyDto {
   code: string;
 }
 
+export const PUBLIC_REGISTRATION_ROLES = [
+  'FARMER',
+  'WARD_AGENT',
+  'LGA_COORDINATOR',
+  'SUPPLIER',
+  'AGRO_DEALER',
+  'OFF_TAKER',
+] as const;
+
+export type PublicRegistrationRole = (typeof PUBLIC_REGISTRATION_ROLES)[number];
+
+export class RegisterStartDto {
+  @IsIn(PUBLIC_REGISTRATION_ROLES)
+  role: PublicRegistrationRole;
+
+  @IsString()
+  @Length(2, 120)
+  fullName: string;
+
+  @IsEmail()
+  @MaxLength(160)
+  email: string;
+
+  @IsString()
+  @MaxLength(20)
+  phoneNumber: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\+?\d{1,4}$/)
+  countryCode?: string;
+
+  @IsString()
+  @Length(2, 60)
+  state: string;
+
+  @IsString()
+  @Length(2, 80)
+  lga: string;
+}
+
+export class PinSetupDto {
+  @IsString()
+  @Matches(/^\d{4,6}$/, { message: 'PIN must be 4 to 6 digits' })
+  pin: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4,6}$/, { message: 'Current PIN must be 4 to 6 digits' })
+  currentPin?: string;
+}
+
+export class PinLoginDto {
+  @IsIn(['PHONE', 'EMAIL'])
+  mode: 'PHONE' | 'EMAIL';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  phoneNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\+?\d{1,4}$/)
+  countryCode?: string;
+
+  @IsOptional()
+  @IsEmail()
+  @MaxLength(160)
+  email?: string;
+
+  @IsString()
+  @Matches(/^\d{4,6}$/, { message: 'Enter your 4 to 6 digit PIN' })
+  pin: string;
+}
+
+export class BiometricSettingDto {
+  @IsBoolean()
+  enabled: boolean;
+}
+
 export class RefreshDto {
   @IsString()
   refreshToken: string;
@@ -76,6 +157,23 @@ export class AssistDto {
 export class PreferencesDto {
   @IsObject()
   dashboardPrefs: Record<string, boolean | number>;
+}
+
+export class UpdateAvatarDto {
+  @IsString()
+  @Length(5, 1000)
+  avatarUrl: string;
+}
+
+export class AssignWardAgentDto {
+  @IsString()
+  @Length(1, 120)
+  wardAgentId: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
 }
 
 // ── Farmer ───────────────────────────────────────────────────────────────────
@@ -175,6 +273,7 @@ export class FieldVisitDto {
 export class PageQueryDto {
   @IsOptional() @IsString() @MaxLength(80) search?: string;
   @IsOptional() @IsString() @MaxLength(80) ward?: string;
+  @IsOptional() @IsIn(['ward', 'lga']) scope?: 'ward' | 'lga';
   @IsOptional() @IsString() status?: string;
   @IsOptional() @Type(() => Number) @IsNumber() @Min(1) page?: number = 1;
   @IsOptional() @Type(() => Number) @IsNumber() @Min(1) @Max(100) limit?: number = 20;

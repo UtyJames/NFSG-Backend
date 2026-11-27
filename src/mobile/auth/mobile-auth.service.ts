@@ -9,8 +9,18 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { createHmac, randomInt, timingSafeEqual } from 'crypto';
-import { AdminRole, Distributor, Farmer, LgaCoordinator, MobileRole, Supplier, WardAgent } from '@prisma/client';
+import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'crypto';
+import {
+  AdminRole,
+  AgroDealer,
+  Distributor,
+  Farmer,
+  LgaCoordinator,
+  MobileRole,
+  OffTaker,
+  Supplier,
+  WardAgent,
+} from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MailService } from '../../mail/mail.service';
 import { MobileTokenService } from '../common/mobile-token.service';
@@ -22,7 +32,8 @@ import {
   mobileAccountInclude,
 } from '../common/mobile-auth.guard';
 import { SmsService } from '../common/sms.service';
-import { CompleteOnboardingDto, LookupDto } from '../dto/mobile.dto';
+import { CompleteOnboardingDto, LookupDto, PinLoginDto, PublicRegistrationRole, RegisterStartDto } from '../dto/mobile.dto';
+import { generateId, generateVerificationCode } from '../../common/utils/id.util';
 import { evaluateOnboarding } from './onboarding';
 import { buildSession } from './session.builder';
 
@@ -40,6 +51,8 @@ interface Matches {
   lgaCoordinator: LgaCoordinator | null;
   supplier: Supplier | null;
   distributor: Distributor | null;
+  agroDealer: AgroDealer | null;
+  offTaker: OffTaker | null;
 }
 
 class RateLimiter {
@@ -62,6 +75,7 @@ export class MobileAuthService {
   private readonly lookupLimiter = new RateLimiter(25, 10 * 60_000);
   private readonly otpRequestLimiter = new RateLimiter(15, 10 * 60_000);
   private readonly verifyLimiter = new RateLimiter(30, 10 * 60_000);
+  private readonly pinLimiter = new RateLimiter(5, 15 * 60_000);
 
   constructor(
     private prisma: PrismaService,
@@ -89,7 +103,7 @@ export class MobileAuthService {
   }
 
   private async findByPhone(p: NormalizedPhone): Promise<Matches> {
-    const [account, farmers, wardAgent, lgaCoordinator, supplier, distributor] = await Promise.all([
+    const [account, farmers, wardAgent, lgaCoordinator, supplier, distributor, agroDealer, offTaker] = await Promise.all([
       this.prisma.mobileAccount.findUnique({ where: { phoneNumber: p.e164 }, include: mobileAccountInclude }),
       this.prisma.farmer.findMany({
         where: { phoneNumber: { in: p.candidates } },
@@ -100,11 +114,18 @@ export class MobileAuthService {
       this.prisma.lgaCoordinator.findFirst({ where: { phoneNumber: { in: p.candidates } }, orderBy: { createdAt: 'desc' } }),
       this.prisma.supplier.findFirst({ where: { phoneNumber: { in: p.candidates } }, orderBy: { createdAt: 'desc' } }),
       this.prisma.distributor.findFirst({ where: { phoneNumber: { in: p.candidates } }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.agroDealer.findFirst({ where: { phoneNumber: { in: p.candidates } }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.offTaker.findFirst({ where: { phoneNumber: { in: p.candidates } }, orderBy: { createdAt: 'desc' } }),
     ]);
 
-    // If a matched officer/partner/farmer holds an email matching an AdminUser, detect that too.
     const candidateEmail =
-      account?.email || lgaCoordinator?.email || wardAgent?.email || supplier?.email || distributor?.email;
+      account?.email ||
+      lgaCoordinator?.email ||
+      wardAgent?.email ||
+      supplier?.email ||
+      agroDealer?.email ||
+      offTaker?.officialEmail ||
+      distributor?.email;
     const adminUser = candidateEmail
       ? await this.prisma.adminUser.findFirst({
           where: { email: { equals: candidateEmail, mode: 'insensitive' } },
@@ -112,12 +133,12 @@ export class MobileAuthService {
         })
       : null;
 
-    return { account, adminUser, farmers, wardAgent, lgaCoordinator, supplier, distributor };
+    return { account, adminUser, farmers, wardAgent, lgaCoordinator, supplier, distributor, agroDealer, offTaker };
   }
 
   private async findByEmail(email: string): Promise<Matches> {
     const emailEq = { equals: email, mode: 'insensitive' as const };
-    const [account, adminUser, farmers, wardAgent, lgaCoordinator, supplier, distributor] = await Promise.all([
+    const [account, adminUser, farmers, wardAgent, lgaCoordinator, supplier, distributor, agroDealer, offTaker] = await Promise.all([
       this.prisma.mobileAccount.findFirst({ where: { email: emailEq }, include: mobileAccountInclude }),
       this.prisma.adminUser.findFirst({
         where: { email: emailEq },
@@ -132,8 +153,10 @@ export class MobileAuthService {
       this.prisma.lgaCoordinator.findFirst({ where: { email: emailEq }, orderBy: { createdAt: 'desc' } }),
       this.prisma.supplier.findFirst({ where: { email: emailEq }, orderBy: { createdAt: 'desc' } }),
       this.prisma.distributor.findFirst({ where: { email: emailEq }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.agroDealer.findFirst({ where: { email: emailEq }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.offTaker.findFirst({ where: { officialEmail: emailEq }, orderBy: { createdAt: 'desc' } }),
     ]);
-    return { account, adminUser, farmers, wardAgent, lgaCoordinator, supplier, distributor };
+    return { account, adminUser, farmers, wardAgent, lgaCoordinator, supplier, distributor, agroDealer, offTaker };
   }
 
   private async findMatches(identifier: string, identifierType: 'PHONE' | 'EMAIL'): Promise<Matches> {
@@ -150,6 +173,8 @@ export class MobileAuthService {
     if (m.lgaCoordinator?.email) return m.lgaCoordinator.email;
     if (m.wardAgent?.email) return m.wardAgent.email;
     if (m.supplier?.email) return m.supplier.email;
+    if (m.agroDealer?.email) return m.agroDealer.email;
+    if (m.offTaker?.officialEmail) return m.offTaker.officialEmail;
     if (m.distributor?.email) return m.distributor.email;
     if (m.farmers.length === 1 && m.farmers[0].email) return m.farmers[0].email;
     return null;
@@ -308,6 +333,111 @@ export class MobileAuthService {
     return createHmac('sha256', this.tokens.otpPepper).update(`${challengeId}:${code}`).digest('hex');
   }
 
+  // ── 2b. Shared Registration Start (role-based OTP channel) ────────────────
+
+  async registerStart(dto: RegisterStartDto, ip: string) {
+    this.lookupLimiter.check(`ip:${ip}`);
+    const email = this.parseEmail(dto.email);
+    const phone = this.parsePhone(dto.phoneNumber, dto.countryCode);
+    const fullName = dto.fullName.trim();
+    const state = dto.state.trim();
+    const lga = dto.lga.trim();
+
+    // Farmers verify via phone OTP; all non-Farmer roles verify via email OTP.
+    const isFarmer = dto.role === 'FARMER';
+    const identifierType: 'PHONE' | 'EMAIL' = isFarmer ? 'PHONE' : 'EMAIL';
+    const identifier = isFarmer ? phone.e164 : email;
+    const smsDelivery = isFarmer && this.sms.enabled;
+    const emailSource: 'SMS' | 'USER_PROVIDED' = smsDelivery ? 'SMS' : 'USER_PROVIDED';
+
+    this.otpRequestLimiter.check(`ip:${ip}`);
+    this.otpRequestLimiter.check(`id:${identifier}`);
+
+    const hourAgo = new Date(Date.now() - 3600_000);
+    const recent = await this.prisma.mobileOtpChallenge.findMany({
+      where: { identifier, createdAt: { gte: hourAgo } },
+      orderBy: { lastSentAt: 'desc' },
+    });
+    const sends = recent.reduce((s, c) => s + c.sendCount, 0);
+    if (sends >= OTP_MAX_SENDS_PER_HOUR) {
+      throw new HttpException('Too many codes requested. Please try again in an hour.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const last = recent[0];
+    if (last) {
+      const wait = OTP_RESEND_COOLDOWN_S - Math.floor((Date.now() - last.lastSentAt.getTime()) / 1000);
+      if (wait > 0) {
+        throw new HttpException(
+          { message: `Please wait ${wait}s before requesting another code.`, retryAfter: wait },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    }
+
+    await this.prisma.mobileOtpChallenge.updateMany({
+      where: { identifier, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+
+    let code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const challenge = await this.prisma.mobileOtpChallenge.create({
+      data: {
+        identifierType,
+        identifier,
+        phoneNumber: phone.e164,
+        email,
+        emailSource,
+        purpose: 'REGISTER',
+        registrationDraft: {
+          role: dto.role,
+          fullName,
+          email,
+          phoneNumber: phone.e164,
+          state,
+          lga,
+        },
+        codeHash: 'pending',
+        expiresAt: new Date(Date.now() + OTP_TTL_MIN * 60_000),
+        maxAttempts: OTP_MAX_ATTEMPTS,
+        ipAddress: ip?.slice(0, 64),
+      },
+    });
+    await this.prisma.mobileOtpChallenge.update({
+      where: { id: challenge.id },
+      data: { codeHash: this.hashCode(challenge.id, code) },
+    });
+
+    const sent = smsDelivery
+      ? await this.sms.sendOtp(phone.e164, code, OTP_TTL_MIN)
+      : await this.mail.sendMobileOtp({ email, code, expiresInMinutes: OTP_TTL_MIN });
+    if (typeof sent === 'string' && /^\d{6}$/.test(sent) && sent !== code) {
+      code = sent;
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: { codeHash: this.hashCode(challenge.id, code) },
+      });
+    }
+    if (!sent && !this.devEcho()) {
+      throw new ServiceUnavailableException(
+        smsDelivery
+          ? 'We could not send the SMS verification code right now. Please try again shortly.'
+          : 'We could not send the verification email right now. Please try again shortly.',
+      );
+    }
+
+    return {
+      challengeId: challenge.id,
+      identifier,
+      identifierType,
+      deliveryChannel: smsDelivery ? 'SMS' : 'EMAIL',
+      maskedEmail: smsDelivery ? null : maskEmail(email),
+      maskedPhone: smsDelivery ? maskPhone(phone.e164) : null,
+      expiresIn: OTP_TTL_MIN * 60,
+      resendIn: OTP_RESEND_COOLDOWN_S,
+      role: dto.role,
+      ...(this.devEcho() ? { devCode: code, devNotice: 'MOBILE_OTP_DEV_ECHO is enabled (non-production only)' } : {}),
+    };
+  }
+
   // ── 3. Verify OTP -> DB-driven category identification + session ───────────
 
   async verifyOtp(challengeId: string, code: string, ip: string) {
@@ -396,6 +526,7 @@ export class MobileAuthService {
         emailForAccount,
         recordVerified,
         m,
+        ch.purpose === 'REGISTER' ? (ch.registrationDraft as any) : null,
       );
     }
 
@@ -435,6 +566,8 @@ export class MobileAuthService {
       account.wardAgentId ||
       account.lgaCoordinatorId ||
       account.supplierId ||
+      account.agroDealerId ||
+      account.offTakerId ||
       account.distributorId ||
       account.adminUserId
     );
@@ -447,6 +580,8 @@ export class MobileAuthService {
       m.wardAgent ||
       m.lgaCoordinator ||
       m.supplier ||
+      m.agroDealer ||
+      m.offTaker ||
       m.distributor ||
       m.farmers.length > 0
     );
@@ -497,6 +632,20 @@ export class MobileAuthService {
         data.claimStatus = 'VERIFIED';
       }
     }
+    if (recordVerified && m.agroDealer && !account.agroDealerId) {
+      const linked = await this.prisma.mobileAccount.findUnique({ where: { agroDealerId: m.agroDealer.id } });
+      if (!linked) {
+        data.agroDealerId = m.agroDealer.id;
+        data.claimStatus = 'VERIFIED';
+      }
+    }
+    if (recordVerified && m.offTaker && !account.offTakerId) {
+      const linked = await this.prisma.mobileAccount.findUnique({ where: { offTakerId: m.offTaker.id } });
+      if (!linked) {
+        data.offTakerId = m.offTaker.id;
+        data.claimStatus = 'VERIFIED';
+      }
+    }
     if (recordVerified && m.distributor && !account.distributorId) {
       const linked = await this.prisma.mobileAccount.findUnique({ where: { distributorId: m.distributor.id } });
       if (!linked) {
@@ -527,6 +676,14 @@ export class MobileAuthService {
     email: string,
     recordVerified: boolean,
     m: Matches,
+    registrationDraft?: {
+      role: PublicRegistrationRole;
+      fullName: string;
+      email: string;
+      phoneNumber: string;
+      state: string;
+      lga: string;
+    } | null,
   ) {
     const base = {
       ...(phoneE164 ? { phoneNumber: phoneE164 } : {}),
@@ -595,6 +752,38 @@ export class MobileAuthService {
         });
       }
 
+      if (recordVerified && m.agroDealer) {
+        const linked = await this.prisma.mobileAccount.findUnique({ where: { agroDealerId: m.agroDealer.id } });
+        if (linked) throw new ConflictException('This agro-dealer record is already linked to another account.');
+        return await this.prisma.mobileAccount.create({
+          data: {
+            ...base,
+            phoneNumber: phoneE164 ?? normalizePhone(m.agroDealer.phoneNumber)?.e164 ?? null,
+            role: 'AGRO_DEALER',
+            agroDealerId: m.agroDealer.id,
+            claimStatus: 'VERIFIED',
+            status: m.agroDealer.status === 'APPROVED' && !m.agroDealer.isDraft ? 'ACTIVE' : 'PENDING_APPROVAL',
+          },
+          include: mobileAccountInclude,
+        });
+      }
+
+      if (recordVerified && m.offTaker) {
+        const linked = await this.prisma.mobileAccount.findUnique({ where: { offTakerId: m.offTaker.id } });
+        if (linked) throw new ConflictException('This off-taker record is already linked to another account.');
+        return await this.prisma.mobileAccount.create({
+          data: {
+            ...base,
+            phoneNumber: phoneE164 ?? normalizePhone(m.offTaker.phoneNumber)?.e164 ?? null,
+            role: 'OFF_TAKER',
+            offTakerId: m.offTaker.id,
+            claimStatus: 'VERIFIED',
+            status: m.offTaker.status === 'APPROVED' && !m.offTaker.isDraft ? 'ACTIVE' : 'PENDING_APPROVAL',
+          },
+          include: mobileAccountInclude,
+        });
+      }
+
       if (recordVerified && m.distributor) {
         const linked = await this.prisma.mobileAccount.findUnique({ where: { distributorId: m.distributor.id } });
         if (linked) throw new ConflictException('This distributor record is already linked to another account.');
@@ -622,6 +811,111 @@ export class MobileAuthService {
             role: 'FARMER',
             farmerId: m.farmers[0].id,
             claimStatus: 'VERIFIED',
+          },
+          include: mobileAccountInclude,
+        });
+      }
+
+      // If this OTP came from the new shared registration flow, create the account
+      // with the user's selected role and pre-populated draft profile.
+      if (registrationDraft) {
+        const draftPhone = normalizePhone(registrationDraft.phoneNumber)?.e164 ?? phoneE164;
+        const accountBase = {
+          ...base,
+          phoneNumber: draftPhone,
+          email: registrationDraft.email || email,
+          fullName: registrationDraft.fullName,
+          state: registrationDraft.state,
+          lga: registrationDraft.lga,
+          intendedRole: registrationDraft.role as MobileRole,
+          role: registrationDraft.role as MobileRole,
+        };
+
+        if (registrationDraft.role === 'SUPPLIER') {
+          const supplier = await this.prisma.supplier.create({
+            data: {
+              supplierId: generateId('NFSG-SUP'),
+              verificationCode: generateVerificationCode(),
+              repName: registrationDraft.fullName,
+              companyName: registrationDraft.fullName,
+              phoneNumber: draftPhone || registrationDraft.phoneNumber,
+              email: registrationDraft.email,
+              state: registrationDraft.state,
+              lga: registrationDraft.lga,
+              inputAvailable: [],
+              isDraft: true,
+              status: 'PENDING',
+            },
+          });
+          return await this.prisma.mobileAccount.create({
+            data: {
+              ...accountBase,
+              supplierId: supplier.id,
+              claimStatus: 'VERIFIED',
+              status: 'PENDING_APPROVAL',
+            },
+            include: mobileAccountInclude,
+          });
+        }
+
+        if (registrationDraft.role === 'AGRO_DEALER') {
+          const agroDealer = await this.prisma.agroDealer.create({
+            data: {
+              agroDealerId: generateId('NFSG-AGD'),
+              verificationCode: generateVerificationCode(),
+              businessName: registrationDraft.fullName,
+              ownerName: registrationDraft.fullName,
+              phoneNumber: draftPhone || registrationDraft.phoneNumber,
+              email: registrationDraft.email,
+              state: registrationDraft.state,
+              lga: registrationDraft.lga,
+              productCategories: [],
+              isDraft: true,
+              status: 'PENDING',
+            },
+          });
+          return await this.prisma.mobileAccount.create({
+            data: {
+              ...accountBase,
+              agroDealerId: agroDealer.id,
+              claimStatus: 'VERIFIED',
+              status: 'PENDING_APPROVAL',
+            },
+            include: mobileAccountInclude,
+          });
+        }
+
+        if (registrationDraft.role === 'OFF_TAKER') {
+          const offTaker = await this.prisma.offTaker.create({
+            data: {
+              offTakerId: generateId('NFSG-OFT'),
+              verificationCode: generateVerificationCode(),
+              companyName: registrationDraft.fullName,
+              contactName: registrationDraft.fullName,
+              officialEmail: registrationDraft.email,
+              phoneNumber: draftPhone || registrationDraft.phoneNumber,
+              state: registrationDraft.state,
+              lga: registrationDraft.lga,
+              isDraft: true,
+              status: 'PENDING',
+            },
+          });
+          return await this.prisma.mobileAccount.create({
+            data: {
+              ...accountBase,
+              offTakerId: offTaker.id,
+              claimStatus: 'VERIFIED',
+              status: 'PENDING_APPROVAL',
+            },
+            include: mobileAccountInclude,
+          });
+        }
+
+        return await this.prisma.mobileAccount.create({
+          data: {
+            ...accountBase,
+            claimStatus: registrationDraft.role === 'FARMER' ? 'NONE' : 'VERIFIED',
+            status: registrationDraft.role === 'FARMER' ? 'ACTIVE' : 'PENDING_APPROVAL',
           },
           include: mobileAccountInclude,
         });
@@ -900,6 +1194,28 @@ export class MobileAuthService {
     return buildSession(this.prisma, account);
   }
 
+  async updateAvatar(account: AuthedMobileAccount, avatarUrl: string) {
+    const clean = avatarUrl.trim();
+    if (!clean) {
+      throw new BadRequestException('A valid avatar URL is required');
+    }
+    const refreshed = await this.prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: { avatarUrl: clean },
+      include: mobileAccountInclude,
+    });
+    const onboarding = evaluateOnboarding(refreshed);
+    const updated =
+      onboarding.complete && !refreshed.onboardingCompletedAt
+        ? await this.prisma.mobileAccount.update({
+            where: { id: account.id },
+            data: { onboardingCompletedAt: new Date() },
+            include: mobileAccountInclude,
+          })
+        : refreshed;
+    return { session: await buildSession(this.prisma, updated) };
+  }
+
   async updatePreferences(account: AuthedMobileAccount, prefs: Record<string, boolean | number>) {
     const existing =
       (account.dashboardPrefs && typeof account.dashboardPrefs === 'object'
@@ -911,6 +1227,10 @@ export class MobileAuthService {
       if (!/^[a-zA-Z]{1,30}$/.test(k)) continue;
       if (k === 'appGuideVersion') {
         if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1000) {
+          merged[k] = Math.trunc(v);
+        }
+      } else if (k === 'missedCallsSeenAt' || k === 'newsSeenAt' || k === 'insightsSeenAt') {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 9_999_999_999_999) {
           merged[k] = Math.trunc(v);
         }
       } else {
@@ -926,5 +1246,120 @@ export class MobileAuthService {
     const a = await this.prisma.mobileAccount.findUnique({ where: { id }, include: mobileAccountInclude });
     if (!a) throw new NotFoundException('Account not found');
     return a;
+  }
+
+  // ── Optional PIN & Biometric Sign-In (server-side scrypt hash) ─────────────
+
+  private hashPin(pin: string, salt = randomBytes(16).toString('hex')): string {
+    const derived = scryptSync(pin, `${this.tokens.otpPepper}:${salt}`, 32).toString('hex');
+    return `${salt}:${derived}`;
+  }
+
+  private verifyPinHash(pin: string, stored: string): boolean {
+    const [salt, expectedHex] = stored.split(':');
+    if (!salt || !expectedHex) return false;
+    const actual = scryptSync(pin, `${this.tokens.otpPepper}:${salt}`, 32);
+    const expected = Buffer.from(expectedHex, 'hex');
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  }
+
+  getSecurityStatus(account: AuthedMobileAccount) {
+    return {
+      hasPin: !!account.pinHash,
+      pinUpdatedAt: account.pinUpdatedAt,
+      biometricEnabled: account.biometricEnabled,
+    };
+  }
+
+  async setPin(account: AuthedMobileAccount, pin: string, currentPin?: string) {
+    if (account.pinHash) {
+      if (!currentPin || !this.verifyPinHash(currentPin, account.pinHash)) {
+        throw new UnauthorizedException('Enter your current PIN to change it.');
+      }
+    }
+    const updated = await this.prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: { pinHash: this.hashPin(pin), pinUpdatedAt: new Date() },
+      include: mobileAccountInclude,
+    });
+    return {
+      hasPin: true,
+      pinUpdatedAt: updated.pinUpdatedAt,
+      biometricEnabled: updated.biometricEnabled,
+      session: await buildSession(this.prisma, updated),
+    };
+  }
+
+  async removePin(account: AuthedMobileAccount) {
+    const updated = await this.prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: { pinHash: null, pinUpdatedAt: null },
+      include: mobileAccountInclude,
+    });
+    return {
+      hasPin: false,
+      pinUpdatedAt: null,
+      biometricEnabled: updated.biometricEnabled,
+      session: await buildSession(this.prisma, updated),
+    };
+  }
+
+  async setBiometricEnabled(account: AuthedMobileAccount, enabled: boolean) {
+    const updated = await this.prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: { biometricEnabled: enabled },
+      include: mobileAccountInclude,
+    });
+    return {
+      hasPin: !!updated.pinHash,
+      pinUpdatedAt: updated.pinUpdatedAt,
+      biometricEnabled: updated.biometricEnabled,
+      session: await buildSession(this.prisma, updated),
+    };
+  }
+
+  async pinLogin(dto: PinLoginDto, ip: string) {
+    this.pinLimiter.check(`ip:${ip}`);
+    let account: AuthedMobileAccount | null = null;
+    if (dto.mode === 'EMAIL') {
+      const email = this.parseEmail(dto.email || '');
+      this.pinLimiter.check(`id:${email}`);
+      account = await this.prisma.mobileAccount.findFirst({
+        where: { email: { equals: email, mode: 'insensitive' } },
+        include: mobileAccountInclude,
+      });
+    } else {
+      const p = this.parsePhone(dto.phoneNumber || '', dto.countryCode);
+      this.pinLimiter.check(`id:${p.e164}`);
+      account = await this.prisma.mobileAccount.findUnique({
+        where: { phoneNumber: p.e164 },
+        include: mobileAccountInclude,
+      });
+    }
+
+    if (!account || !account.pinHash || !this.verifyPinHash(dto.pin, account.pinHash)) {
+      throw new UnauthorizedException('Invalid contact or PIN. Use OTP sign-in if you forgot your PIN.');
+    }
+    if (account.status === 'SUSPENDED') {
+      throw new ForbiddenException({
+        message: 'This account has been suspended. Contact NFSG support.',
+        code: 'ACCOUNT_SUSPENDED',
+      });
+    }
+
+    const role = authoritativeRole(account);
+    const status = effectiveStatus({ ...account, role });
+    account = await this.prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: { role, status, lastLoginAt: new Date() },
+      include: mobileAccountInclude,
+    });
+
+    const session = await buildSession(this.prisma, account);
+    const tokens = await this.tokens.issueSession(
+      account,
+      session.onboarding.complete ? account.adminUser : null,
+    );
+    return { ...tokens, session };
   }
 }

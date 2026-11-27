@@ -11,8 +11,8 @@ import { RegistrationStatus } from '@prisma/client';
 
 export class RegistrationsFilterDto {
   @IsOptional()
-  @IsIn(['farmer', 'supplier', 'distributor', 'lga-coordinator', 'ward-agent'])
-  type?: 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent';
+  @IsIn(['farmer', 'supplier', 'distributor', 'lga-coordinator', 'ward-agent', 'agro-dealer', 'off-taker'])
+  type?: 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent' | 'agro-dealer' | 'off-taker';
 
   @IsOptional()
   @IsEnum(RegistrationStatus)

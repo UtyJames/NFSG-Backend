@@ -9,7 +9,7 @@ import { RegistrationsFilterDto, UpdateStatusDto } from './dto/admin.dto';
 import { RegistrationStatus } from '@prisma/client';
 import { generateId, generateVerificationCode } from '../common/utils/id.util';
 
-type RegistrationType = 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent';
+type RegistrationType = 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent' | 'agro-dealer' | 'off-taker';
 
 @Injectable()
 export class AdminService {
@@ -21,12 +21,16 @@ export class AdminService {
   // ------- Dashboard Metrics -----------------------------------------------
 
   async getDashboardStats() {
-    const [farmers, suppliers, distributors, lgaCoordinators, wardAgents] = await Promise.all([
+    const [farmers, suppliers, distributors, lgaCoordinators, wardAgents, agroDealers, offTakers, pendingProducts, openProcurement] = await Promise.all([
       this.prisma.farmer.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.supplier.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.distributor.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.lgaCoordinator.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.wardAgent.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.agroDealer.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.offTaker.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.supplierProduct.count({ where: { status: 'PENDING' } }),
+      this.prisma.procurementRequest.count({ where: { status: { in: ['SUBMITTED', 'UNDER_REVIEW'] } } }),
     ]);
 
     const toMap = (groups: { status: RegistrationStatus; _count: { _all: number } }[]) => ({
@@ -34,6 +38,7 @@ export class AdminService {
       pending: groups.find(g => g.status === 'PENDING')?._count._all || 0,
       approved: groups.find(g => g.status === 'APPROVED')?._count._all || 0,
       declined: groups.find(g => g.status === 'DECLINED')?._count._all || 0,
+      infoRequested: groups.find(g => g.status === 'INFO_REQUESTED')?._count._all || 0,
     });
 
     return {
@@ -42,6 +47,10 @@ export class AdminService {
       distributors: toMap(distributors),
       lgaCoordinators: toMap(lgaCoordinators),
       wardAgents: toMap(wardAgents),
+      agroDealers: toMap(agroDealers),
+      offTakers: toMap(offTakers),
+      pendingProducts,
+      openProcurement,
     };
   }
 
@@ -54,7 +63,7 @@ export class AdminService {
 
     const types: RegistrationType[] = filter.type
       ? [filter.type]
-      : ['farmer', 'supplier', 'distributor', 'lga-coordinator', 'ward-agent'];
+      : ['farmer', 'supplier', 'distributor', 'lga-coordinator', 'ward-agent', 'agro-dealer', 'off-taker'];
 
     // Run count and paginated data fetches in parallel
     const [countResults, pagedResults] = await Promise.all([
@@ -151,6 +160,32 @@ export class AdminService {
         }
         return this.prisma.wardAgent.count({ where });
       }
+      case 'agro-dealer': {
+        if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
+        if (filter.lga) where.lga = { equals: filter.lga, mode: 'insensitive' };
+        if (filter.search) {
+          where.OR = [
+            { businessName: { contains: filter.search, mode: 'insensitive' } },
+            { ownerName: { contains: filter.search, mode: 'insensitive' } },
+            { agroDealerId: { contains: filter.search, mode: 'insensitive' } },
+            { phoneNumber: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.agroDealer.count({ where });
+      }
+      case 'off-taker': {
+        if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
+        if (filter.lga) where.lga = { equals: filter.lga, mode: 'insensitive' };
+        if (filter.search) {
+          where.OR = [
+            { companyName: { contains: filter.search, mode: 'insensitive' } },
+            { contactName: { contains: filter.search, mode: 'insensitive' } },
+            { offTakerId: { contains: filter.search, mode: 'insensitive' } },
+            { phoneNumber: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.offTaker.count({ where });
+      }
       default:
         return 0;
     }
@@ -230,6 +265,32 @@ export class AdminService {
         }
         return this.prisma.wardAgent.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
       }
+      case 'agro-dealer': {
+        if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
+        if (filter.lga) where.lga = { equals: filter.lga, mode: 'insensitive' };
+        if (filter.search) {
+          where.OR = [
+            { businessName: { contains: filter.search, mode: 'insensitive' } },
+            { ownerName: { contains: filter.search, mode: 'insensitive' } },
+            { agroDealerId: { contains: filter.search, mode: 'insensitive' } },
+            { phoneNumber: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.agroDealer.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+      }
+      case 'off-taker': {
+        if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
+        if (filter.lga) where.lga = { equals: filter.lga, mode: 'insensitive' };
+        if (filter.search) {
+          where.OR = [
+            { companyName: { contains: filter.search, mode: 'insensitive' } },
+            { contactName: { contains: filter.search, mode: 'insensitive' } },
+            { offTakerId: { contains: filter.search, mode: 'insensitive' } },
+            { phoneNumber: { contains: filter.search } },
+          ];
+        }
+        return this.prisma.offTaker.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+      }
       default:
         return [];
     }
@@ -245,7 +306,10 @@ export class AdminService {
         record = await this.prisma.farmer.findUnique({ where: { id } });
         break;
       case 'supplier':
-        record = await this.prisma.supplier.findUnique({ where: { id } });
+        record = await this.prisma.supplier.findUnique({
+          where: { id },
+          include: { products: { orderBy: { createdAt: 'desc' } } },
+        });
         break;
       case 'distributor':
         record = await this.prisma.distributor.findUnique({ where: { id } });
@@ -255,6 +319,19 @@ export class AdminService {
         break;
       case 'ward-agent':
         record = await this.prisma.wardAgent.findUnique({ where: { id } });
+        break;
+      case 'agro-dealer':
+        record = await this.prisma.agroDealer.findUnique({ where: { id } });
+        break;
+      case 'off-taker':
+        record = await this.prisma.offTaker.findUnique({
+          where: { id },
+          include: {
+            warehouses: { orderBy: { createdAt: 'asc' } },
+            commodityRequirements: { orderBy: { createdAt: 'asc' } },
+            procurementRequests: { orderBy: { createdAt: 'desc' } },
+          },
+        });
         break;
       default:
         throw new BadRequestException('Invalid registration type');
@@ -513,11 +590,148 @@ export class AdminService {
         });
         break;
 
+      case 'agro-dealer':
+        updated = await this.prisma.agroDealer.update({ where: { id }, data: updateData });
+        if (dto.status === 'APPROVED' || dto.status === 'DECLINED') {
+          await this.mail.sendStatusUpdate({
+            email: updated.email,
+            name: updated.ownerName,
+            registrationId: updated.agroDealerId,
+            registrationType: 'Agro-Dealer',
+            status: dto.status,
+            note: dto.note,
+          });
+        }
+        break;
+
+      case 'off-taker':
+        updated = await this.prisma.offTaker.update({ where: { id }, data: updateData });
+        if (dto.status === 'APPROVED' || dto.status === 'DECLINED') {
+          await this.mail.sendStatusUpdate({
+            email: updated.officialEmail,
+            name: updated.contactName,
+            registrationId: updated.offTakerId,
+            registrationType: 'Off-Taker',
+            status: dto.status,
+            note: dto.note,
+          });
+        }
+        break;
+
       default:
         throw new BadRequestException('Invalid registration type');
     }
 
     return { ...updated, _type: type };
+  }
+
+  async listSupplierProducts(filter: { status?: string; supplierId?: string; search?: string }) {
+    const where: Record<string, any> = {};
+    if (filter.status) where.status = filter.status;
+    if (filter.supplierId) where.supplierId = filter.supplierId;
+    if (filter.search) {
+      where.OR = [
+        { name: { contains: filter.search, mode: 'insensitive' } },
+        { category: { contains: filter.search, mode: 'insensitive' } },
+        { nafdacNumber: { contains: filter.search, mode: 'insensitive' } },
+      ];
+    }
+    const products = await this.prisma.supplierProduct.findMany({
+      where,
+      include: {
+        supplier: {
+          select: { id: true, supplierId: true, companyName: true, repName: true, status: true },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    return { products };
+  }
+
+  async updateSupplierProductStatus(id: string, status: RegistrationStatus, note?: string) {
+    const product = await this.prisma.supplierProduct.update({
+      where: { id },
+      data: {
+        status,
+        adminNote: note ?? null,
+        reviewedAt: new Date(),
+      },
+      include: {
+        supplier: { select: { id: true, supplierId: true, companyName: true, repName: true, status: true } },
+      },
+    });
+    return { product };
+  }
+
+  async listProcurementRequests(filter: { status?: string; search?: string }) {
+    const where: Record<string, any> = {};
+    if (filter.status) where.status = filter.status;
+    if (filter.search) {
+      where.OR = [
+        { requestCode: { contains: filter.search, mode: 'insensitive' } },
+        { commodity: { contains: filter.search, mode: 'insensitive' } },
+      ];
+    }
+    const requests = await this.prisma.procurementRequest.findMany({
+      where,
+      include: {
+        offTaker: {
+          select: { id: true, offTakerId: true, companyName: true, contactName: true, officialEmail: true, phoneNumber: true },
+        },
+        warehouse: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    return { requests };
+  }
+
+  async updateProcurementRequestStatus(id: string, status: string, adminNote?: string) {
+    const request = await this.prisma.procurementRequest.update({
+      where: { id },
+      data: {
+        status,
+        ...(adminNote !== undefined ? { adminNote } : {}),
+      },
+      include: {
+        offTaker: {
+          select: { id: true, offTakerId: true, companyName: true, contactName: true, officialEmail: true, phoneNumber: true },
+        },
+        warehouse: true,
+      },
+    });
+    return { request };
+  }
+
+  async retryProcurementRequestEmail(id: string) {
+    const existing = await this.prisma.procurementRequest.findUnique({
+      where: { id },
+      include: { offTaker: true },
+    });
+    if (!existing) throw new NotFoundException('Procurement request not found');
+    const mailRes = await this.mail.sendProcurementRequestNotification({
+      requestCode: existing.requestCode,
+      offTakerId: existing.offTaker.offTakerId,
+      companyName: existing.offTaker.companyName,
+      contactName: existing.offTaker.contactName,
+      officialEmail: existing.offTaker.officialEmail,
+      phoneNumber: existing.offTaker.phoneNumber,
+      commodity: existing.commodity,
+      quantity: existing.quantity,
+      unit: existing.unit,
+      qualityRequirements: existing.qualityRequirements,
+      variety: existing.variety,
+      moistureContent: existing.moistureContent,
+      deliveryAddress: existing.deliveryAddress,
+      deliveryPeriod: existing.deliveryPeriod,
+      notes: existing.notes,
+    });
+    const request = await this.prisma.procurementRequest.update({
+      where: { id },
+      data: mailRes.ok
+        ? { emailSentAt: new Date(), emailError: null }
+        : { emailError: mailRes.error || 'Email delivery failed' },
+    });
+    return { request, emailDelivered: mailRes.ok };
   }
   // ------- Chart Data -------------------------------------------------------
 

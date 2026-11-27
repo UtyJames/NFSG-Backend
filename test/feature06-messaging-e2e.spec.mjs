@@ -198,7 +198,7 @@ test('FEATURE 06 full messaging, permissions, assignment chat, sockets, attachme
   try {
     // ── 1. Communication Permissions Matrix & Privacy Minimization ───────────
 
-    // Farmer -> Assigned Ward Agent (same ward): ALLOWED
+    // Farmer -> Ward Agent (Tarauni): ALLOWED
     const c1 = await api('/mobile/messaging/conversations', {
       method: 'POST',
       token: aminaToken,
@@ -213,13 +213,32 @@ test('FEATURE 06 full messaging, permissions, assignment chat, sockets, attachme
     assert.equal(c1.data.conversation.otherParticipant.email, undefined);
     assert.equal(c1.data.conversation.otherParticipant.nin, undefined);
 
-    // Farmer (Edo) -> Ward Agent (Kano): BLOCKED (403)
-    const deniedCrossWard = await api('/mobile/messaging/conversations', {
+    // Farmer (Edo) -> Approved Ward Agent (Kano): ALLOWED (Farmers can browse & contact any Ward Agent or LGA Coordinator)
+    const farmerAnyAgent = await api('/mobile/messaging/conversations', {
       method: 'POST',
       token: jamesToken,
       body: { targetEntityType: 'WARD_AGENT', targetEntityId: ibrahimAgent.id },
     });
-    assert.equal(deniedCrossWard.status, 403);
+    assert.equal(farmerAnyAgent.status, 201);
+    createdConvoIds.push(farmerAnyAgent.data.conversation.id);
+
+    // Farmer -> Approved LGA Coordinator: ALLOWED
+    const farmerToCoord = await api('/mobile/messaging/conversations', {
+      method: 'POST',
+      token: aminaToken,
+      body: { targetEntityType: 'LGA_COORDINATOR', targetEntityId: garbaCoord.id },
+    });
+    assert.equal(farmerToCoord.status, 201);
+    createdConvoIds.push(farmerToCoord.data.conversation.id);
+    assert.equal(farmerToCoord.data.conversation.type, 'FARMER_COORDINATOR');
+
+    // Ward Agent -> Out-of-LGA Farmer (James in Edo): BLOCKED (403)
+    const deniedAgentOutOfLga = await api('/mobile/messaging/conversations', {
+      method: 'POST',
+      token: agentToken,
+      body: { targetEntityType: 'FARMER', targetEntityId: (await prisma.farmer.findFirstOrThrow({ where: { state: 'Edo' } })).id },
+    });
+    assert.equal(deniedAgentOutOfLga.status, 403);
 
     // Farmer -> Farmer: BLOCKED (403)
     const deniedFarmerToFarmer = await api('/mobile/messaging/conversations', {
@@ -239,13 +258,69 @@ test('FEATURE 06 full messaging, permissions, assignment chat, sockets, attachme
     createdConvoIds.push(c2.data.conversation.id);
     assert.equal(c2.data.conversation.type, 'AGENT_COORDINATOR');
 
-    // LGA Coordinator -> Farmer directly: BLOCKED (403)
-    const deniedLgaFarmer = await api('/mobile/messaging/conversations', {
+    // LGA Coordinator -> Farmer within LGA (Tarauni): ALLOWED
+    const lgaToFarmer = await api('/mobile/messaging/conversations', {
       method: 'POST',
       token: lgaToken,
       body: { targetEntityType: 'FARMER', targetEntityId: aminaFarmer.id },
     });
-    assert.equal(deniedLgaFarmer.status, 403);
+    assert.equal(lgaToFarmer.status, 201);
+    assert.equal(lgaToFarmer.data.conversation.type, 'FARMER_COORDINATOR');
+
+    // LGA Coordinator -> Farmer outside LGA (Edo): BLOCKED (403)
+    const edoFarmer = await prisma.farmer.findFirstOrThrow({ where: { state: 'Edo' } });
+    const deniedOutOfLgaFarmer = await api('/mobile/messaging/conversations', {
+      method: 'POST',
+      token: lgaToken,
+      body: { targetEntityType: 'FARMER', targetEntityId: edoFarmer.id },
+    });
+    assert.equal(deniedOutOfLgaFarmer.status, 403);
+
+    // Safe public profile endpoint hides sensitive PII + Farmer cannot inspect another farmer
+    const safeAgentProf = await api(`/mobile/messaging/profiles/WARD_AGENT/${ibrahimAgent.id}`, {
+      token: aminaToken,
+    });
+    assert.equal(safeAgentProf.status, 200);
+    assert.equal(safeAgentProf.data.displayName, ibrahimAgent.fullName);
+    assert.equal(safeAgentProf.data.phoneNumber, undefined);
+    assert.equal(safeAgentProf.data.email, undefined);
+    assert.equal(safeAgentProf.data.nin, undefined);
+    const deniedFarmerProf = await api(`/mobile/messaging/profiles/FARMER/${halimaFarmer.id}`, {
+      token: aminaToken,
+    });
+    assert.equal(deniedFarmerProf.status, 403);
+
+    // Eligible directory search + Ward Agent LGA farmer search + Avatar update + Contact Sharing
+    const farmerSearchDir = await api('/mobile/messaging/contacts/eligible?search=Garba', { token: aminaToken });
+    assert.equal(farmerSearchDir.status, 200);
+    assert.ok(
+      farmerSearchDir.data.groups.some((g) => g.items.some((i) => i.entityType === 'LGA_COORDINATOR')),
+    );
+    const agentLgaSearch = await api('/mobile/agent/farmers?scope=lga&search=Amina', { token: agentToken });
+    assert.equal(agentLgaSearch.status, 200);
+    assert.equal(agentLgaSearch.data.items[0].phoneNumber, undefined);
+
+    const avatarPatch = await api('/mobile/me/avatar', {
+      method: 'PATCH',
+      token: aminaToken,
+      body: { avatarUrl: 'https://cdn.example.com/amina-updated.jpg' },
+    });
+    assert.equal(avatarPatch.status, 200);
+    assert.equal(avatarPatch.data.session.account.avatarUrl, 'https://cdn.example.com/amina-updated.jpg');
+
+    // LGA Coordinator shares Ward Agent's contact card with Farmer
+    const sharedCardMsg = await api(`/mobile/messaging/conversations/${lgaToFarmer.data.conversation.id}/messages`, {
+      method: 'POST',
+      token: lgaToken,
+      body: {
+        kind: 'CONTACT_CARD',
+        sharedContact: { entityType: 'WARD_AGENT', entityId: ibrahimAgent.id },
+        clientId: 'e2e-share-card-1',
+      },
+    });
+    assert.equal(sharedCardMsg.status, 201);
+    assert.equal(sharedCardMsg.data.message.kind, 'CONTACT_CARD');
+    assert.equal(sharedCardMsg.data.message.metadata.contact.entityId, ibrahimAgent.id);
 
     // Organisation (Supplier) -> Farmer cold-initiation: BLOCKED (403)
     const deniedOrgCold = await api('/mobile/messaging/conversations', {
@@ -636,10 +711,35 @@ test('FEATURE 06 full messaging, permissions, assignment chat, sockets, attachme
       });
       assert.equal(tokDel.status, 200);
 
-      // Unread summary & audit logs present
+      // Unread summary (incl. news & insights counters) & audit logs present
       const summary = await api('/mobile/messaging/unread-summary', { token: aminaToken });
       assert.equal(summary.status, 200);
       assert.equal(typeof summary.data.total, 'number');
+      assert.equal(typeof summary.data.unreadNews, 'number');
+      assert.equal(typeof summary.data.unreadInsights, 'number');
+
+      // LGA Coordinator assigns Ward Agent to Farmer -> live notification:new & MobileNotification
+      const aminaWsAssign = await connectSocket(aminaToken);
+      try {
+        const assignNotifPromise = waitForEvent(
+          aminaWsAssign.sock,
+          'notification:new',
+          (n) => n.type === 'AGENT_ASSIGNED' && n.data?.wardAgentId === ibrahimAgent.id,
+        );
+        const assignRes = await api(`/mobile/lga/farmers/${aminaFarmer.id}/assign-agent`, {
+          method: 'POST',
+          token: lgaToken,
+          body: { wardAgentId: ibrahimAgent.id, note: 'Assigned for verification follow-up' },
+        });
+        assert.equal(assignRes.status, 201);
+        assert.equal(assignRes.data.assignment.wardAgentId, ibrahimAgent.id);
+        const pushedNotif = await assignNotifPromise;
+        assert.equal(pushedNotif.type, 'AGENT_ASSIGNED');
+      } finally {
+        aminaWsAssign.sock.disconnect();
+      }
+      await prisma.farmerAgentAssignment.deleteMany({ where: { farmerId: aminaFarmer.id } });
+
       const auditCount = await prisma.messagingAuditLog.count({
         where: { conversationId: aminaIbrahimConvoId },
       });

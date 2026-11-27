@@ -218,8 +218,16 @@ export class MessagingService implements OnModuleDestroy {
 
   // ── Contacts & Conversations ───────────────────────────────────────────────
 
-  async eligibleContacts(account: AuthedMobileAccount) {
-    return this.permissions.getEligibleContacts(account, (id) => this.isOnline(id));
+  async eligibleContacts(account: AuthedMobileAccount, search?: string) {
+    return this.permissions.getEligibleContacts(account, (id) => this.isOnline(id), search);
+  }
+
+  async getPublicProfile(account: AuthedMobileAccount, entityType: string, entityId: string, ip?: string) {
+    return this.permissions.getSafePublicProfile(account, entityType, entityId, (id) => this.isOnline(id), ip);
+  }
+
+  emitNotificationToAccount(accountId: string, notification: unknown) {
+    this.broadcaster?.emitToAccount(accountId, 'notification:new', notification);
   }
 
   async listConversations(account: AuthedMobileAccount, search?: string) {
@@ -491,20 +499,41 @@ export class MessagingService implements OnModuleDestroy {
       }
     }
 
-    const body = dto.body?.trim() || null;
-    if (!body && !attachment) {
-      throw new BadRequestException('Enter a message or attach a file before sending');
+    let body = dto.body?.trim() || null;
+    let metadata: Prisma.InputJsonValue | undefined;
+    let kind: MessageKind;
+
+    if (dto.kind === 'CONTACT_CARD' || dto.sharedContact) {
+      if (!dto.sharedContact) {
+        throw new BadRequestException('Select a valid contact to share');
+      }
+      const contactSnapshot = await this.permissions.resolveContactCardSnapshot(
+        account,
+        dto.sharedContact.entityType,
+        dto.sharedContact.entityId,
+        (id) => this.isOnline(id),
+        ip,
+      );
+      kind = 'CONTACT_CARD';
+      body = body || `Shared contact: ${contactSnapshot.displayName}`;
+      metadata = { contact: contactSnapshot } as unknown as Prisma.InputJsonValue;
+    } else {
+      if (!body && !attachment) {
+        throw new BadRequestException('Enter a message or attach a file before sending');
+      }
+      kind = attachment ? attachment.kind : ((dto.kind as MessageKind) || 'TEXT');
     }
 
-    const kind: MessageKind = attachment ? attachment.kind : ((dto.kind as MessageKind) || 'TEXT');
     const preview =
       kind === 'VOICE_NOTE'
         ? 'Voice note'
-        : kind === 'IMAGE'
-          ? body || 'Photo'
-          : kind === 'DOCUMENT'
-            ? attachment?.fileName || 'Document'
-            : (body || '').slice(0, 120);
+        : kind === 'CONTACT_CARD'
+          ? `Contact: ${(metadata as any)?.contact?.displayName || body || 'Shared Contact'}`
+          : kind === 'IMAGE'
+            ? body || 'Photo'
+            : kind === 'DOCUMENT'
+              ? attachment?.fileName || 'Document'
+              : (body || '').slice(0, 120);
 
     const otherPart = part.conversation.participants.find((p) => p.accountId !== account.id);
     const peerOnline = otherPart ? this.isOnline(otherPart.accountId) : false;
@@ -521,6 +550,7 @@ export class MessagingService implements OnModuleDestroy {
             kind,
             body,
             attachmentId: attachment?.id ?? null,
+            metadata,
             status: peerOnline ? 'DELIVERED' : 'SENT',
             deliveredAt: peerOnline ? now : null,
           },
@@ -634,7 +664,21 @@ export class MessagingService implements OnModuleDestroy {
   }
 
   async unreadSummary(account: AuthedMobileAccount) {
-    const [parts, missedCalls, unreadNotifications] = await Promise.all([
+    const prefs = (account.dashboardPrefs as Record<string, any> | null) || {};
+    const missedCallsSince =
+      typeof prefs.missedCallsSeenAt === 'number' && Number.isFinite(prefs.missedCallsSeenAt) && prefs.missedCallsSeenAt > 0
+        ? new Date(prefs.missedCallsSeenAt)
+        : new Date(Date.now() - 7 * 86400_000);
+    const newsSince =
+      typeof prefs.newsSeenAt === 'number' && Number.isFinite(prefs.newsSeenAt) && prefs.newsSeenAt > 0
+        ? new Date(prefs.newsSeenAt)
+        : new Date(Date.now() - 14 * 86400_000);
+    const insightsSince =
+      typeof prefs.insightsSeenAt === 'number' && Number.isFinite(prefs.insightsSeenAt) && prefs.insightsSeenAt > 0
+        ? new Date(prefs.insightsSeenAt)
+        : new Date(Date.now() - 14 * 86400_000);
+
+    const [parts, missedCalls, unreadNotifications, unreadNews, unreadInsights] = await Promise.all([
       this.prisma.conversationParticipant.findMany({
         where: { accountId: account.id },
         select: { conversationId: true, lastReadAt: true },
@@ -642,12 +686,22 @@ export class MessagingService implements OnModuleDestroy {
       this.prisma.callSession.count({
         where: {
           calleeAccountId: account.id,
-          status: 'MISSED',
-          startedAt: { gte: new Date(Date.now() - 7 * 86400_000) },
+          status: { in: ['MISSED', 'CANCELLED'] },
+          startedAt: { gt: missedCallsSince },
         },
       }),
       this.prisma.mobileNotification.count({
         where: { accountId: account.id, readAt: null },
+      }),
+      this.prisma.announcement.count({
+        where: { isPublished: true, publishedAt: { gt: newsSince } },
+      }),
+      this.prisma.opportunity.count({
+        where: {
+          isActive: true,
+          createdAt: { gt: insightsSince },
+          OR: [{ deadline: null }, { deadline: { gte: new Date() } }],
+        },
       }),
     ]);
 
@@ -667,7 +721,9 @@ export class MessagingService implements OnModuleDestroy {
       unreadMessages,
       missedCalls,
       unreadNotifications,
-      total: unreadMessages + unreadNotifications,
+      unreadNews,
+      unreadInsights,
+      total: unreadMessages + missedCalls + unreadNotifications,
     };
   }
 
@@ -847,6 +903,51 @@ export class MessagingService implements OnModuleDestroy {
     }
   }
 
+  private async dispatchMissedCallNotification(call: {
+    id: string;
+    conversationId: string;
+    callerAccountId: string;
+    calleeAccountId: string;
+  }) {
+    const callerAcc = await this.prisma.mobileAccount.findUnique({
+      where: { id: call.callerAccountId },
+      include: mobileAccountInclude,
+    });
+    const callerSummary = callerAcc
+      ? this.permissions.formatParticipantSummary(callerAcc, this.isOnline(callerAcc.id))
+      : null;
+    const callerName = callerSummary?.displayName || 'NFSG Member';
+
+    const notif = await this.prisma.mobileNotification.create({
+      data: {
+        accountId: call.calleeAccountId,
+        type: 'MISSED_CALL',
+        title: `Missed call from ${callerName}`,
+        body: 'Tap to open your call log or send a message back.',
+        data: {
+          callId: call.id,
+          conversationId: call.conversationId,
+          callerName,
+        },
+      },
+    });
+
+    this.broadcaster?.emitToAccount(call.calleeAccountId, 'notification:new', notif);
+    void this.push.notifyAccount(call.calleeAccountId, {
+      title: notif.title,
+      body: notif.body,
+      channelId: 'nfsg_calls',
+      highPriority: true,
+      data: {
+        type: 'MISSED_CALL',
+        callId: call.id,
+        conversationId: call.conversationId,
+        deepLink: `nfsg://chat/${call.conversationId}`,
+      },
+    });
+    return callerSummary;
+  }
+
   private async handleMissedTimeout(callId: string) {
     this.ringTimers.delete(callId);
     const call = await this.prisma.callSession.findUnique({ where: { id: callId } });
@@ -858,6 +959,8 @@ export class MessagingService implements OnModuleDestroy {
       data: { status: 'MISSED', endedAt: now, endReason: 'no_answer' },
     });
     if (updated.count !== 1) return;
+
+    const callerSummary = await this.dispatchMissedCallNotification(call);
 
     this.broadcaster?.emitToAccount(call.callerAccountId, 'call:ended', {
       callId,
@@ -872,6 +975,7 @@ export class MessagingService implements OnModuleDestroy {
       status: 'MISSED',
       durationSec: 0,
       reason: 'no_answer',
+      caller: callerSummary,
     });
 
     await this.appendCallEventMessage(call.conversationId, call.callerAccountId, 'Missed voice call', {
@@ -974,8 +1078,17 @@ export class MessagingService implements OnModuleDestroy {
       durationSec,
       reason: updated.endReason,
     };
-    this.broadcaster?.emitToAccount(updated.callerAccountId, 'call:ended', payload);
-    this.broadcaster?.emitToAccount(updated.calleeAccountId, 'call:ended', payload);
+    if (!wasAnswered && updated.callerAccountId === account.id) {
+      const callerSummary = await this.dispatchMissedCallNotification(updated);
+      this.broadcaster?.emitToAccount(updated.callerAccountId, 'call:ended', payload);
+      this.broadcaster?.emitToAccount(updated.calleeAccountId, 'call:ended', {
+        ...payload,
+        caller: callerSummary,
+      });
+    } else {
+      this.broadcaster?.emitToAccount(updated.callerAccountId, 'call:ended', payload);
+      this.broadcaster?.emitToAccount(updated.calleeAccountId, 'call:ended', payload);
+    }
 
     const label = wasAnswered
       ? `Voice call (${Math.floor(durationSec / 60)}:${String(durationSec % 60).padStart(2, '0')})`

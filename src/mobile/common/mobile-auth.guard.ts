@@ -30,6 +30,8 @@ export const mobileAccountInclude = {
   lgaCoordinator: true,
   supplier: true,
   distributor: true,
+  agroDealer: true,
+  offTaker: true,
   adminUser: {
     select: {
       id: true,
@@ -125,7 +127,10 @@ export function authoritativeRole(account: AuthedMobileAccount): MobileRole {
   if (account.lgaCoordinator) return 'LGA_COORDINATOR';
   if (account.wardAgent) return 'WARD_AGENT';
   if (account.supplier) return 'SUPPLIER';
+  if (account.agroDealer) return 'AGRO_DEALER';
+  if (account.offTaker) return 'OFF_TAKER';
   if (account.distributor) return 'DISTRIBUTOR';
+  if (account.intendedRole) return account.intendedRole;
   return 'FARMER';
 }
 
@@ -143,7 +148,19 @@ export function effectiveStatus(account: AuthedMobileAccount) {
     return c && c.status === 'APPROVED' && c.lgaJurisdiction ? ('ACTIVE' as const) : ('PENDING_APPROVAL' as const);
   }
   if (account.role === 'SUPPLIER') {
-    return account.supplier?.status === 'APPROVED' ? ('ACTIVE' as const) : ('PENDING_APPROVAL' as const);
+    return account.supplier && !account.supplier.isDraft && account.supplier.status === 'APPROVED'
+      ? ('ACTIVE' as const)
+      : ('PENDING_APPROVAL' as const);
+  }
+  if (account.role === 'AGRO_DEALER') {
+    return account.agroDealer && !account.agroDealer.isDraft && account.agroDealer.status === 'APPROVED'
+      ? ('ACTIVE' as const)
+      : ('PENDING_APPROVAL' as const);
+  }
+  if (account.role === 'OFF_TAKER') {
+    return account.offTaker && !account.offTaker.isDraft && account.offTaker.status === 'APPROVED'
+      ? ('ACTIVE' as const)
+      : ('PENDING_APPROVAL' as const);
   }
   if (account.role === 'DISTRIBUTOR') {
     return account.distributor?.status === 'APPROVED' ? ('ACTIVE' as const) : ('PENDING_APPROVAL' as const);

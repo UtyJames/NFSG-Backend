@@ -166,10 +166,14 @@ export class MessagingGateway implements OnGatewayConnection, OnGatewayDisconnec
     @MessageBody()
     body: {
       conversationId: string;
-      kind?: 'TEXT' | 'IMAGE' | 'DOCUMENT' | 'VOICE_NOTE';
+      kind?: 'TEXT' | 'IMAGE' | 'DOCUMENT' | 'VOICE_NOTE' | 'CONTACT_CARD';
       body?: string;
       attachmentId?: string;
       clientId?: string;
+      sharedContact?: {
+        entityType: 'FARMER' | 'WARD_AGENT' | 'LGA_COORDINATOR' | 'SUPPLIER' | 'DISTRIBUTOR' | 'ADMIN';
+        entityId: string;
+      };
     },
   ) {
     const account = await this.resolveAuthedAccount(client);

@@ -4,13 +4,15 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuthedMobileAccount, ieq } from '../common/mobile-auth.guard';
 import { sqmToHa } from '../common/geo.util';
 import { saveMeasurement } from '../farmer/mobile-farmer.service';
-import { FieldVisitDto, PageQueryDto } from '../dto/mobile.dto';
+import { AssignWardAgentDto, FieldVisitDto, PageQueryDto } from '../dto/mobile.dto';
+import { MessagingPermissionService } from '../messaging/messaging-permission.service';
+import { MessagingService } from '../messaging/messaging.service';
+import { PushNotificationService } from '../messaging/push-notification.service';
 
 const farmerListSelect = {
   id: true,
   memberId: true,
   fullName: true,
-  phoneNumber: true,
   gender: true,
   state: true,
   lga: true,
@@ -19,8 +21,26 @@ const farmerListSelect = {
   farmSize: true,
   status: true,
   createdAt: true,
+  mobileAccount: { select: { avatarUrl: true } },
+  agentAssignment: {
+    select: {
+      assignedAt: true,
+      wardAgent: { select: { id: true, agentId: true, fullName: true, ward: true } },
+    },
+  },
   _count: { select: { farms: true } },
 } satisfies Prisma.FarmerSelect;
+
+function formatDirectoryFarmer(row: Prisma.FarmerGetPayload<{ select: typeof farmerListSelect }>) {
+  const { mobileAccount, agentAssignment, ...rest } = row;
+  return {
+    ...rest,
+    avatarUrl: mobileAccount?.avatarUrl ?? null,
+    assignedAgent: agentAssignment?.wardAgent
+      ? { ...agentAssignment.wardAgent, assignedAt: agentAssignment.assignedAt }
+      : null,
+  };
+}
 
 function searchFilter(search?: string): Prisma.FarmerWhereInput {
   const s = search?.trim();
@@ -29,13 +49,14 @@ function searchFilter(search?: string): Prisma.FarmerWhereInput {
     OR: [
       { fullName: { contains: s, mode: 'insensitive' } },
       { memberId: { contains: s, mode: 'insensitive' } },
-      { phoneNumber: { contains: s.replace(/\s/g, '') } },
+      { ward: { contains: s, mode: 'insensitive' } },
+      { commodity: { contains: s, mode: 'insensitive' } },
     ],
   };
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  WARD AGENT — scope: agent's approved state + LGA + ward (enforced here)
+//  WARD AGENT — ward verification + LGA-wide farmer search (enforced here)
 // ════════════════════════════════════════════════════════════════════════════
 
 @Injectable()
@@ -46,6 +67,14 @@ export class WardAgentService {
     const a = account.wardAgent;
     if (!a || a.status !== 'APPROVED' || !a.ward) throw new ForbiddenException('No approved ward assignment');
     return { state: ieq(a.state), lga: ieq(a.lgaJurisdiction), ward: ieq(a.ward) };
+  }
+
+  private lgaScope(account: AuthedMobileAccount): Prisma.FarmerWhereInput {
+    const a = account.wardAgent;
+    if (!a || a.status !== 'APPROVED' || !a.lgaJurisdiction) {
+      throw new ForbiddenException('No approved LGA assignment');
+    }
+    return { state: ieq(a.state), lga: ieq(a.lgaJurisdiction) };
   }
 
   async dashboard(account: AuthedMobileAccount) {
@@ -83,25 +112,31 @@ export class WardAgentService {
   }
 
   async farmers(account: AuthedMobileAccount, q: PageQueryDto) {
-    const where: Prisma.FarmerWhereInput = { AND: [this.scope(account), searchFilter(q.search)] };
+    const baseScope = q.scope === 'ward' ? this.scope(account) : this.lgaScope(account);
+    const filters: Prisma.FarmerWhereInput[] = [baseScope, searchFilter(q.search)];
+    if (q.ward?.trim()) filters.push({ ward: ieq(q.ward) });
+    const where: Prisma.FarmerWhereInput = { AND: filters };
     const page = q.page ?? 1;
     const limit = q.limit ?? 20;
     const [total, items] = await Promise.all([
       this.prisma.farmer.count({ where }),
-      this.prisma.farmer.findMany({ where, select: farmerListSelect, orderBy: { fullName: 'asc' }, skip: (page - 1) * limit, take: limit }),
+      this.prisma.farmer.findMany({
+        where,
+        select: farmerListSelect,
+        orderBy: { fullName: 'asc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
     ]);
-    return { items, total, page, limit, hasMore: page * limit < total };
+    return { items: items.map(formatDirectoryFarmer), total, page, limit, hasMore: page * limit < total };
   }
 
   async farmer(account: AuthedMobileAccount, id: string) {
     const farmer = await this.prisma.farmer.findFirst({
-      where: { AND: [{ id }, this.scope(account)] },
+      where: { AND: [{ id }, this.lgaScope(account)] },
       select: {
         ...farmerListSelect,
-        email: true,
-        dateOfBirth: true,
         farmersAssociation: true,
-        groupLeaderName: true,
         nin: true,
         farms: {
           include: {
@@ -111,9 +146,16 @@ export class WardAgentService {
         },
       },
     });
-    if (!farmer) throw new NotFoundException('Farmer not found in your ward');
-    const { nin, ...rest } = farmer;
-    return { ...rest, hasNin: !!nin };
+    if (!farmer) throw new NotFoundException('Farmer not found in your LGA jurisdiction');
+    const { nin, mobileAccount, agentAssignment, ...rest } = farmer;
+    return {
+      ...rest,
+      avatarUrl: mobileAccount?.avatarUrl ?? null,
+      assignedAgent: agentAssignment?.wardAgent
+        ? { ...agentAssignment.wardAgent, assignedAt: agentAssignment.assignedAt }
+        : null,
+      hasNin: !!nin,
+    };
   }
 
   async queue(account: AuthedMobileAccount, q: PageQueryDto) {
@@ -141,6 +183,11 @@ export class WardAgentService {
         commodity: true,
         measuredAreaHa: true,
         farmer: { select: { id: true, fullName: true } },
+        measurements: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { polygon: true, areaSqm: true },
+        },
       },
       take: 1000,
     });
@@ -223,7 +270,12 @@ export class WardAgentService {
 
 @Injectable()
 export class LgaCoordinatorService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private permissions: MessagingPermissionService,
+    private messaging: MessagingService,
+    private push: PushNotificationService,
+  ) {}
 
   private scope(account: AuthedMobileAccount) {
     const c = account.lgaCoordinator;
@@ -310,16 +362,30 @@ export class LgaCoordinatorService {
     const limit = q.limit ?? 20;
     const [total, items] = await Promise.all([
       this.prisma.farmer.count({ where }),
-      this.prisma.farmer.findMany({ where, select: farmerListSelect, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
+      this.prisma.farmer.findMany({
+        where,
+        select: farmerListSelect,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
     ]);
-    return { items, total, page, limit, hasMore: page * limit < total };
+    return { items: items.map(formatDirectoryFarmer), total, page, limit, hasMore: page * limit < total };
   }
 
   async agents(account: AuthedMobileAccount) {
     const s = this.scope(account);
     const agents = await this.prisma.wardAgent.findMany({
       where: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga) },
-      select: { id: true, agentId: true, fullName: true, phoneNumber: true, ward: true, status: true, createdAt: true },
+      select: {
+        id: true,
+        agentId: true,
+        fullName: true,
+        ward: true,
+        status: true,
+        createdAt: true,
+        mobileAccount: { select: { avatarUrl: true } },
+      },
       orderBy: { fullName: 'asc' },
     });
     const visitCounts = await this.prisma.fieldVisit.groupBy({
@@ -327,6 +393,132 @@ export class LgaCoordinatorService {
       where: { wardAgentId: { in: agents.map((a) => a.id) } },
       _count: { _all: true },
     });
-    return agents.map((a) => ({ ...a, visits: visitCounts.find((v) => v.wardAgentId === a.id)?._count._all ?? 0 }));
+    return agents.map(({ mobileAccount, ...a }) => ({
+      ...a,
+      avatarUrl: mobileAccount?.avatarUrl ?? null,
+      visits: visitCounts.find((v) => v.wardAgentId === a.id)?._count._all ?? 0,
+    }));
+  }
+
+  /**
+   * Assign an approved Ward Agent in this LGA to a registered Farmer in this LGA,
+   * and notify the Farmer via in-app alert, real-time Socket.IO, and push notification.
+   */
+  async assignWardAgentToFarmer(account: AuthedMobileAccount, farmerId: string, dto: AssignWardAgentDto) {
+    const s = this.scope(account);
+    const coord = account.lgaCoordinator!;
+
+    const [farmer, wardAgent] = await Promise.all([
+      this.prisma.farmer.findFirst({
+        where: { id: farmerId, state: ieq(s.state), lga: ieq(s.lga) },
+      }),
+      this.prisma.wardAgent.findFirst({
+        where: {
+          id: dto.wardAgentId,
+          state: ieq(s.state),
+          lgaJurisdiction: ieq(s.lga),
+          status: 'APPROVED',
+        },
+        include: { mobileAccount: { select: { id: true, avatarUrl: true } } },
+      }),
+    ]);
+
+    if (!farmer) {
+      throw new NotFoundException('Farmer not found in your LGA jurisdiction');
+    }
+    if (!wardAgent) {
+      throw new BadRequestException('Select an approved Ward Agent within your LGA jurisdiction');
+    }
+
+    const assignment = await this.prisma.farmerAgentAssignment.upsert({
+      where: { farmerId: farmer.id },
+      update: {
+        wardAgentId: wardAgent.id,
+        assignedByAccountId: account.id,
+        note: dto.note?.trim() || null,
+        assignedAt: new Date(),
+      },
+      create: {
+        farmerId: farmer.id,
+        wardAgentId: wardAgent.id,
+        assignedByAccountId: account.id,
+        note: dto.note?.trim() || null,
+      },
+    });
+
+    const farmerAccount = await this.permissions.ensureMobileAccountForEntity('FARMER', farmer.id);
+    const farmerNotif = await this.prisma.mobileNotification.create({
+      data: {
+        accountId: farmerAccount.id,
+        type: 'AGENT_ASSIGNED',
+        title: 'Ward Agent Assigned',
+        body: `${wardAgent.fullName} (${wardAgent.ward || wardAgent.lgaJurisdiction}) has been assigned as your Ward Agent by ${coord.fullName}.`,
+        data: {
+          type: 'AGENT_ASSIGNED',
+          farmerId: farmer.id,
+          wardAgentId: wardAgent.id,
+          wardAgentName: wardAgent.fullName,
+          agentId: wardAgent.agentId,
+          ward: wardAgent.ward || '',
+          lga: wardAgent.lgaJurisdiction,
+          state: wardAgent.state,
+          coordinatorName: coord.fullName,
+        },
+      },
+    });
+
+    this.messaging.emitNotificationToAccount(farmerAccount.id, farmerNotif);
+    void this.push.notifyAccount(farmerAccount.id, {
+      title: farmerNotif.title,
+      body: farmerNotif.body,
+      channelId: 'nfsg_messages',
+      highPriority: true,
+      data: {
+        type: 'AGENT_ASSIGNED',
+        wardAgentId: wardAgent.id,
+        wardAgentName: wardAgent.fullName,
+        deepLink: 'nfsg://notifications',
+      },
+    });
+
+    if (wardAgent.mobileAccount?.id) {
+      const agentNotif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: wardAgent.mobileAccount.id,
+          type: 'FARMER_ASSIGNED',
+          title: 'New Farmer Assigned',
+          body: `${farmer.fullName} (${farmer.ward} Ward) was assigned to you by ${coord.fullName}.`,
+          data: {
+            type: 'FARMER_ASSIGNED',
+            farmerId: farmer.id,
+            farmerName: farmer.fullName,
+            memberId: farmer.memberId,
+          },
+        },
+      });
+      this.messaging.emitNotificationToAccount(wardAgent.mobileAccount.id, agentNotif);
+      void this.push.notifyAccount(wardAgent.mobileAccount.id, {
+        title: agentNotif.title,
+        body: agentNotif.body,
+        channelId: 'nfsg_messages',
+        data: { type: 'FARMER_ASSIGNED', farmerId: farmer.id },
+      });
+    }
+
+    return {
+      assignment: {
+        id: assignment.id,
+        farmerId: assignment.farmerId,
+        wardAgentId: assignment.wardAgentId,
+        assignedAt: assignment.assignedAt,
+        wardAgent: {
+          id: wardAgent.id,
+          agentId: wardAgent.agentId,
+          fullName: wardAgent.fullName,
+          ward: wardAgent.ward,
+          avatarUrl: wardAgent.mobileAccount?.avatarUrl ?? null,
+        },
+      },
+    };
   }
 }

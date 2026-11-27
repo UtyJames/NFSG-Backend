@@ -16,6 +16,9 @@ import { MobileContentController } from './content/content.controller';
 import { MobileUploadService } from './content/mobile-upload.service';
 import { MobileAdminController } from './admin/mobile-admin.controller';
 import { MobilePartnerController } from './partner/partner.controller';
+import { PartnerService } from './partner/partner.service';
+import { AgroDealerController } from './partner/agro-dealer.controller';
+import { OffTakerController } from './partner/off-taker.controller';
 import { AttachmentStorageService } from './messaging/attachment-storage.service';
 import { IceServerService } from './messaging/ice-server.service';
 import { PushNotificationService } from './messaging/push-notification.service';
@@ -26,6 +29,8 @@ import {
   MobileAttachmentDownloadController,
   MobileMessagingController,
 } from './messaging/messaging.controller';
+import { MobileGisService } from './gis/gis.service';
+import { MobileGisController } from './gis/gis.controller';
 
 /** NFSG mobile application API — all routes under /api/mobile/*. Additive; no existing routes changed. */
 @Module({
@@ -48,6 +53,8 @@ import {
     MessagingPermissionService,
     MessagingService,
     MessagingGateway,
+    MobileGisService,
+    PartnerService,
   ],
   controllers: [
     MobileAuthController,
@@ -56,10 +63,13 @@ import {
     WardAgentController,
     LgaCoordinatorController,
     MobilePartnerController,
+    AgroDealerController,
+    OffTakerController,
     MobileContentController,
     MobileAdminController,
     MobileMessagingController,
     MobileAttachmentDownloadController,
+    MobileGisController,
   ],
 })
 export class MobileModule {}
