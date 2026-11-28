@@ -770,9 +770,15 @@ export class MobileAuthService {
       lga: string;
     } | null,
   ) {
+    // SMS-only sign-in proves the phone but supplies no email. `email` is
+    // required and unique on MobileAccount, so derive a stable placeholder
+    // from the phone instead of inserting an empty string (which would collide
+    // across every SMS-only account).
+    const accountEmail =
+      email || (phoneE164 ? `sms+${phoneE164.replace(/\D/g, '')}@nfsg.invalid` : email);
     const base = {
       ...(phoneE164 ? { phoneNumber: phoneE164 } : {}),
-      email,
+      email: accountEmail,
       emailVerifiedAt: email ? new Date() : null,
       lastLoginAt: new Date(),
     };
