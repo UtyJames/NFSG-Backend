@@ -37,20 +37,20 @@ async function api(path, { method = 'GET', body, token, ip } = {}) {
   return { status: res.status, data };
 }
 
-async function registerWithRole({ role, fullName, email, phoneNumber, state = 'Kano', lga = 'Dala' }) {
+async function registerWithRole({ role, fullName, email, phoneNumber, state = 'Kano', lga = 'Dala', otpChannel }) {
   const ip = nextIp();
   const start = await api('/mobile/auth/register/start', {
     method: 'POST',
     ip,
-    body: { role, fullName, email, phoneNumber, countryCode: '+234', state, lga },
+    body: { role, fullName, email, phoneNumber, countryCode: '+234', state, lga, ...(otpChannel ? { otpChannel } : {}) },
   });
   assert.equal(start.status, 201, `register/start failed for ${role}: ${JSON.stringify(start.data)}`);
   assert.ok(start.data.devCode, 'devCode must be present in dev mode');
 
-  if (role === 'FARMER') {
-    assert.equal(start.data.identifierType, 'PHONE', 'Farmers must verify via phone');
+  if (role === 'FARMER' && otpChannel === 'PHONE') {
+    assert.equal(start.data.identifierType, 'PHONE', 'Farmers opting for phone OTP must verify via phone');
   } else {
-    assert.equal(start.data.identifierType, 'EMAIL', `${role} must verify via EMAIL`);
+    assert.equal(start.data.identifierType, 'EMAIL', `${role} primary OTP must be EMAIL`);
     assert.equal(start.data.deliveryChannel, 'EMAIL', `${role} OTP channel must be EMAIL`);
   }
 

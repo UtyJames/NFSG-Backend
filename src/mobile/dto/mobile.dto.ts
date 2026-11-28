@@ -83,6 +83,10 @@ export class RegisterStartDto {
   @IsString()
   @Length(2, 80)
   lga: string;
+
+  @IsOptional()
+  @IsIn(['EMAIL', 'PHONE'])
+  otpChannel?: 'EMAIL' | 'PHONE';
 }
 
 export class PinSetupDto {

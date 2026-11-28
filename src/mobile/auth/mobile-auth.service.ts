@@ -343,11 +343,12 @@ export class MobileAuthService {
     const state = dto.state.trim();
     const lga = dto.lga.trim();
 
-    // Farmers verify via phone OTP; all non-Farmer roles verify via email OTP.
+    // Email is the primary OTP channel for all roles; Farmers may also opt for Phone OTP.
     const isFarmer = dto.role === 'FARMER';
-    const identifierType: 'PHONE' | 'EMAIL' = isFarmer ? 'PHONE' : 'EMAIL';
-    const identifier = isFarmer ? phone.e164 : email;
-    const smsDelivery = isFarmer && this.sms.enabled;
+    const usePhoneOtp = isFarmer && dto.otpChannel === 'PHONE';
+    const identifierType: 'PHONE' | 'EMAIL' = usePhoneOtp ? 'PHONE' : 'EMAIL';
+    const identifier = usePhoneOtp ? phone.e164 : email;
+    const smsDelivery = usePhoneOtp && this.sms.enabled;
     const emailSource: 'SMS' | 'USER_PROVIDED' = smsDelivery ? 'SMS' : 'USER_PROVIDED';
 
     this.otpRequestLimiter.check(`ip:${ip}`);
@@ -659,6 +660,12 @@ export class MobileAuthService {
         data.farmerId = m.farmers[0].id;
         data.claimStatus = 'VERIFIED';
       }
+    }
+    if (verifiedEmail && account.farmerId) {
+      await this.prisma.farmer.update({
+        where: { id: account.farmerId },
+        data: { email: verifiedEmail },
+      }).catch(() => {});
     }
     if (recordVerified && !account.farmerId && m.farmers.length > 1) {
       data.claimStatus = 'PENDING_PROOF';
