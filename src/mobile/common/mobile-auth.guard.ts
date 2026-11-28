@@ -70,6 +70,7 @@ export class MobileAuthGuard implements CanActivate {
       include: mobileAccountInclude,
     });
     if (!account) throw new UnauthorizedException('Account not found');
+    if (account.status === 'DELETED') throw new ForbiddenException('This account has been deleted.');
     if (account.status === 'SUSPENDED') throw new ForbiddenException('This account has been suspended. Contact NFSG support.');
 
     // Re-derive role/approval live from authoritative records in the existing database.
@@ -83,7 +84,7 @@ export class MobileAuthGuard implements CanActivate {
       });
     }
 
-    if (account.status === 'SUSPENDED') {
+    if (account.status === 'DELETED' || account.status === 'SUSPENDED') {
       throw new ForbiddenException('This account is no longer active. Contact NFSG support.');
     }
 
@@ -135,6 +136,7 @@ export function authoritativeRole(account: AuthedMobileAccount): MobileRole {
 }
 
 export function effectiveStatus(account: AuthedMobileAccount) {
+  if (account.status === 'DELETED') return 'DELETED' as const;
   if (account.status === 'SUSPENDED') return 'SUSPENDED' as const;
   if (account.role === 'SUPER_ADMIN' || account.role === 'STAFF') {
     return account.adminUser ? ('ACTIVE' as const) : ('SUSPENDED' as const);

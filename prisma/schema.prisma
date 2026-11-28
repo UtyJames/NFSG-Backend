@@ -283,6 +283,7 @@ enum MobileAccountStatus {
   ACTIVE
   PENDING_APPROVAL // ward agent / coordinator awaiting admin approval or assignment
   SUSPENDED
+  DELETED // user requested account deletion; PII anonymised, record retained for audit
 }
 
 enum RecordClaimStatus {
@@ -364,6 +365,7 @@ model MobileAccount {
 
   dashboardPrefs   Json?
   lastLoginAt      DateTime?
+  deletedAt        DateTime?
   createdAt        DateTime            @default(now())
   updatedAt        DateTime            @updatedAt
 

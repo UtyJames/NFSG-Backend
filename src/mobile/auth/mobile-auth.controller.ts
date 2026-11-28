@@ -128,6 +128,12 @@ export class MobileMeController {
     return this.auth.completeOnboarding(account, body);
   }
 
+  @Delete()
+  @ApiOperation({ summary: 'Permanently delete the signed-in account and anonymise personal data' })
+  deleteAccount(@CurrentMobileAccount() account: AuthedMobileAccount) {
+    return this.auth.deleteAccount(account);
+  }
+
   @Get('security')
   @ApiOperation({ summary: 'Get PIN and biometric sign-in configuration status' })
   getSecurity(@CurrentMobileAccount() account: AuthedMobileAccount) {

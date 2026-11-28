@@ -1318,6 +1318,62 @@ export class MobileAuthService {
     };
   }
 
+  /**
+   * Permanently deletes the signed-in mobile account and anonymises any linked
+   * farmer record. Refresh/device tokens and conversation membership are
+   * removed so the account can no longer be used or messaged.
+   */
+  async deleteAccount(account: AuthedMobileAccount) {
+    const fresh = await this.prisma.mobileAccount.findUnique({
+      where: { id: account.id },
+      select: { id: true, farmerId: true, email: true },
+    });
+    if (!fresh) throw new NotFoundException('Account not found');
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.mobileRefreshToken.deleteMany({ where: { accountId: fresh.id } });
+      await tx.mobileDeviceToken.deleteMany({ where: { accountId: fresh.id } });
+      await tx.mobileNotification.deleteMany({ where: { accountId: fresh.id } });
+      await tx.conversationParticipant.deleteMany({ where: { accountId: fresh.id } });
+
+      if (fresh.farmerId) {
+        await tx.farmer.update({
+          where: { id: fresh.farmerId },
+          data: {
+            fullName: 'Deleted user',
+            phoneNumber: `deleted-${fresh.farmerId}`,
+            email: null,
+            nin: null,
+            vin: null,
+            dateOfBirth: null,
+            gender: null,
+            groupLeaderName: null,
+            leaderPhoneNumber: null,
+          },
+        });
+      }
+
+      await tx.mobileAccount.update({
+        where: { id: fresh.id },
+        data: {
+          phoneNumber: null,
+          email: `deleted+${fresh.id}@nfsg.invalid`,
+          fullName: 'Deleted user',
+          avatarUrl: null,
+          pinHash: null,
+          pinUpdatedAt: null,
+          bvnHash: null,
+          bvnLast4: null,
+          biometricEnabled: false,
+          status: 'DELETED',
+          deletedAt: new Date(),
+        },
+      });
+    });
+
+    return { deleted: true };
+  }
+
   async pinLogin(dto: PinLoginDto, ip: string) {
     this.pinLimiter.check(`ip:${ip}`);
     let account: AuthedMobileAccount | null = null;
