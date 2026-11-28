@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
+import { EmailDeliveryResult, EmailProviderService } from './email-provider.service';
 
 @Injectable()
 export class MailService {
@@ -8,7 +9,10 @@ export class MailService {
   private readonly from: string;
   private readonly logger = new Logger(MailService.name);
 
-  constructor(private config: ConfigService) {
+  constructor(
+    private config: ConfigService,
+    private emailProvider: EmailProviderService,
+  ) {
     this.resend = new Resend(config.getOrThrow('RESEND_API_KEY'));
     this.from = config.get('RESEND_FROM_EMAIL') || 'NFSG Platform <admin@farmerssupportgroup.com>';
   }
@@ -742,15 +746,32 @@ export class MailService {
   // ─── 7. Mobile App One-Time Passcode ───────────────────────────────────────
 
   /**
-   * Sends a one-time sign-in code for the NFSG mobile application.
-   * Returns true when Resend accepted the message. The code itself is never logged.
+   * Sends a one-time sign-in code for the NFSG mobile application via the central
+   * EmailProviderService (Resend primary, Cloudflare Email Service fallback).
+   * Returns true when a provider accepted the message. The code itself is never logged.
    */
-  async sendMobileOtp(data: { email: string; code: string; expiresInMinutes: number }): Promise<boolean> {
+  async sendMobileOtp(data: {
+    email: string;
+    code: string;
+    expiresInMinutes: number;
+    challengeId?: string;
+    purpose?: string;
+  }): Promise<boolean> {
+    const result = await this.sendMobileOtpDetailed(data);
+    return result.ok;
+  }
+
+  async sendMobileOtpDetailed(data: {
+    email: string;
+    code: string;
+    expiresInMinutes: number;
+    challengeId?: string;
+    purpose?: string;
+  }): Promise<EmailDeliveryResult> {
     const { logoUrl } = this.getBaseUrls();
-    return this.sendMail({
-      to: data.email,
-      subject: `${data.code} is your NFSG verification code`,
-      html: `
+    const subject = `${data.code} is your NFSG verification code`;
+    const text = `Your NFSG verification code is ${data.code}. It expires in ${data.expiresInMinutes} minutes. NFSG staff will never ask you for this code.`;
+    const html = `
         <!DOCTYPE html>
         <html>
         <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>NFSG Verification Code</title></head>
@@ -774,7 +795,15 @@ export class MailService {
           </table>
         </body>
         </html>
-      `,
+      `;
+
+    return this.emailProvider.sendTransactionalOtp({
+      to: data.email,
+      subject,
+      html,
+      text,
+      challengeId: data.challengeId,
+      purpose: data.purpose,
     });
   }
 

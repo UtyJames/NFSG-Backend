@@ -399,6 +399,11 @@ model MobileOtpChallenge {
   lastSentAt     DateTime  @default(now())
   consumedAt     DateTime?
   ipAddress      String?
+  deliveryProvider    String?
+  deliveryStatus      String?
+  deliveryError       String?
+  deliveryAttemptedAt DateTime?
+  deliveryCompletedAt DateTime?
   createdAt      DateTime  @default(now())
 
   @@index([identifier, createdAt])

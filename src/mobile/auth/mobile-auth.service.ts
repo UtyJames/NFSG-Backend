@@ -300,9 +300,39 @@ export class MobileAuthService {
       data: { codeHash: this.hashCode(challenge.id, code) },
     });
 
-    const sent = smsDelivery
-      ? await this.sms.sendOtp(identifier, code, OTP_TTL_MIN)
-      : await this.mail.sendMobileOtp({ email, code, expiresInMinutes: OTP_TTL_MIN });
+    let sent: boolean | string = false;
+    if (smsDelivery) {
+      const attemptedAt = new Date();
+      sent = await this.sms.sendOtp(identifier, code, OTP_TTL_MIN);
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: {
+          deliveryProvider: 'SMS',
+          deliveryStatus: sent ? 'SENT' : 'FAILED',
+          deliveryAttemptedAt: attemptedAt,
+          deliveryCompletedAt: new Date(),
+        },
+      });
+    } else {
+      const emailResult = await this.mail.sendMobileOtpDetailed({
+        email,
+        code,
+        expiresInMinutes: OTP_TTL_MIN,
+        challengeId: challenge.id,
+        purpose: 'AUTH',
+      });
+      sent = emailResult.ok;
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: {
+          deliveryProvider: emailResult.provider,
+          deliveryStatus: emailResult.status,
+          deliveryError: emailResult.error ?? null,
+          deliveryAttemptedAt: emailResult.attemptedAt,
+          deliveryCompletedAt: emailResult.completedAt,
+        },
+      });
+    }
     if (typeof sent === 'string' && /^\d{6}$/.test(sent) && sent !== code) {
       code = sent;
       await this.prisma.mobileOtpChallenge.update({
@@ -407,9 +437,39 @@ export class MobileAuthService {
       data: { codeHash: this.hashCode(challenge.id, code) },
     });
 
-    const sent = smsDelivery
-      ? await this.sms.sendOtp(phone.e164, code, OTP_TTL_MIN)
-      : await this.mail.sendMobileOtp({ email, code, expiresInMinutes: OTP_TTL_MIN });
+    let sent: boolean | string = false;
+    if (smsDelivery) {
+      const attemptedAt = new Date();
+      sent = await this.sms.sendOtp(phone.e164, code, OTP_TTL_MIN);
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: {
+          deliveryProvider: 'SMS',
+          deliveryStatus: sent ? 'SENT' : 'FAILED',
+          deliveryAttemptedAt: attemptedAt,
+          deliveryCompletedAt: new Date(),
+        },
+      });
+    } else {
+      const emailResult = await this.mail.sendMobileOtpDetailed({
+        email,
+        code,
+        expiresInMinutes: OTP_TTL_MIN,
+        challengeId: challenge.id,
+        purpose: 'REGISTER',
+      });
+      sent = emailResult.ok;
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: {
+          deliveryProvider: emailResult.provider,
+          deliveryStatus: emailResult.status,
+          deliveryError: emailResult.error ?? null,
+          deliveryAttemptedAt: emailResult.attemptedAt,
+          deliveryCompletedAt: emailResult.completedAt,
+        },
+      });
+    }
     if (typeof sent === 'string' && /^\d{6}$/.test(sent) && sent !== code) {
       code = sent;
       await this.prisma.mobileOtpChallenge.update({
