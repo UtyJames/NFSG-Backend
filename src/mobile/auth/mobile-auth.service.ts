@@ -538,9 +538,27 @@ export class MobileAuthService {
     const smsVerified = ch.emailSource === 'SMS';
     const verifiedEmail = (ch.email || '').trim().toLowerCase();
     const recordEmail = this.recordEmail(m)?.trim().toLowerCase() || null;
+    const farmerMissingEmail =
+      identifierType === 'PHONE' && m.farmers.length === 1 && !m.farmers[0].email && !!verifiedEmail;
     // SMS proves control of the phone itself. Email fallback only proves the
-    // email, so it may only unlock a record whose registered email matches.
-    const recordVerified = smsVerified || (!!verifiedEmail && verifiedEmail === recordEmail);
+    // email, so it may only unlock a record whose registered email matches —
+    // unless an existing farmer record has no email yet and the farmer supplies one.
+    const recordVerified =
+      smsVerified || (!!verifiedEmail && verifiedEmail === recordEmail) || farmerMissingEmail;
+
+    if (farmerMissingEmail) {
+      const emailTaken = await this.prisma.farmer.findFirst({
+        where: { email: { equals: verifiedEmail, mode: 'insensitive' }, id: { not: m.farmers[0].id } },
+        select: { id: true },
+      });
+      if (!emailTaken) {
+        await this.prisma.farmer.update({
+          where: { id: m.farmers[0].id },
+          data: { email: verifiedEmail },
+        });
+        m.farmers[0].email = verifiedEmail;
+      }
+    }
 
     const accountByEmail =
       !smsVerified && verifiedEmail
