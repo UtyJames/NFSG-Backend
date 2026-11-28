@@ -262,6 +262,53 @@ export class WardAgentService {
     }
     return { ...visit, agentAreaHa: measurement ? sqmToHa(measurement.areaSqm) : null };
   }
+
+  async createFarmerFarm(
+    account: AuthedMobileAccount,
+    farmerId: string,
+    body: { name: string; commodity: string; declaredAreaHa?: number; address?: string },
+  ) {
+    const farmer = await this.prisma.farmer.findFirst({
+      where: { id: farmerId, ...this.lgaScope(account) },
+    });
+    if (!farmer) throw new NotFoundException('Farmer not found in your LGA');
+    const name = String(body.name || '').trim();
+    const commodity = String(body.commodity || '').trim();
+    if (!name || !commodity) throw new BadRequestException('Farm name and commodity are required');
+    return this.prisma.farm.create({
+      data: {
+        farmerId: farmer.id,
+        name,
+        commodity,
+        state: farmer.state,
+        lga: farmer.lga,
+        ward: farmer.ward,
+        address: body.address ? String(body.address).trim() : null,
+        declaredAreaHa: body.declaredAreaHa ? Number(body.declaredAreaHa) : null,
+        status: 'UNDER_REVIEW',
+        submittedAt: new Date(),
+      },
+    });
+  }
+
+  async saveAgentMeasurement(account: AuthedMobileAccount, farmId: string, body: any) {
+    const farm = await this.prisma.farm.findFirst({
+      where: { id: farmId, farmer: this.lgaScope(account) },
+    });
+    if (!farm) throw new NotFoundException('Farm not found in your LGA');
+    if (farm.status === 'VERIFIED') {
+      throw new BadRequestException('This farm boundary is already verified and cannot be overwritten.');
+    }
+    const measurement = await saveMeasurement(this.prisma, farm.id, 'AGENT', account.id, body);
+    if (farm.latitude == null && body?.polygon?.[0]) {
+      const [lng, lat] = body.polygon[0];
+      await this.prisma.farm.update({
+        where: { id: farm.id },
+        data: { latitude: lat, longitude: lng },
+      });
+    }
+    return measurement;
+  }
 }
 
 // ════════════════════════════════════════════════════════════════════════════

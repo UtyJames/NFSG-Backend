@@ -35,6 +35,20 @@ export class WardAgentController {
   @Post('visits') createVisit(@CurrentMobileAccount() a: AuthedMobileAccount, @Body() body: FieldVisitDto) {
     return this.svc.createVisit(a, body);
   }
+  @Post('farmers/:id/farms') createFarmerFarm(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') farmerId: string,
+    @Body() body: { name: string; commodity: string; declaredAreaHa?: number; address?: string },
+  ) {
+    return this.svc.createFarmerFarm(a, farmerId, body);
+  }
+  @Post('farms/:farmId/measurements') saveMeasurement(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('farmId') farmId: string,
+    @Body() body: any,
+  ) {
+    return this.svc.saveAgentMeasurement(a, farmId, body);
+  }
 }
 
 @ApiTags('Mobile LGA Coordinator')

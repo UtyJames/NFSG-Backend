@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  Body,
   Controller,
   Get,
   Param,
@@ -21,6 +22,7 @@ import {
   CurrentMobileAccount,
   MobileAuthGuard,
 } from '../common/mobile-auth.guard';
+import { AiAssistantService } from './ai-assistant.service';
 import { ContentService, WeatherService } from './content.service';
 import { MobileUploadService } from './mobile-upload.service';
 
@@ -34,7 +36,16 @@ export class MobileContentController {
     private content: ContentService,
     private weather: WeatherService,
     private uploads: MobileUploadService,
+    private assistant: AiAssistantService,
   ) {}
+
+  @Post('assistant/ask')
+  askAssistant(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Body() body: { question: string; language?: 'en' | 'pcm' | 'ha' | 'yo' | 'ig'; commodity?: string },
+  ) {
+    return this.assistant.ask(a, body.question, body.language || 'en', body.commodity);
+  }
 
   @Get('weather')
   weatherForecast(@Query('lat', ParseFloatPipe) lat: number, @Query('lng', ParseFloatPipe) lng: number) {
