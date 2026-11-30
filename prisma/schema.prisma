@@ -68,6 +68,8 @@ model Farmer {
   dateOfBirth      String?            // YYYY-MM-DD
   phoneNumber      String
   email            String?
+  emailVerifiedAt  DateTime?
+  pendingEmail     String?
   idType           String?            // NIN | VIN (legacy - kept for old records)
   idNumber         String?            // legacy - kept for old records
   nin              String?
@@ -95,6 +97,7 @@ model Farmer {
   agentAssignment  FarmerAgentAssignment?
 
   @@index([phoneNumber])
+  @@index([email])
   @@index([memberId])
   @@index([verificationCode])
   @@index([status])
@@ -389,6 +392,7 @@ model MobileOtpChallenge {
   phoneNumber       String?
   email             String
   emailSource       String    // RECORD | ACCOUNT | USER_PROVIDED | SMS
+  targetFarmerId    String?
   purpose           String    @default("AUTH")  // AUTH | REGISTER
   registrationDraft Json?
   codeHash          String

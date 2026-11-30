@@ -22,6 +22,10 @@ export class LookupDto {
   @IsEmail()
   @MaxLength(160)
   email?: string;
+
+  @IsOptional()
+  @IsIn(['FARMER', 'WARD_AGENT', 'LGA_COORDINATOR', 'SUPPLIER', 'AGRO_DEALER', 'OFF_TAKER'])
+  role?: 'FARMER' | 'WARD_AGENT' | 'LGA_COORDINATOR' | 'SUPPLIER' | 'AGRO_DEALER' | 'OFF_TAKER';
 }
 
 export class OtpRequestDto {
@@ -33,6 +37,10 @@ export class OtpRequestDto {
   @IsEmail()
   @MaxLength(160)
   email?: string;
+
+  @IsOptional()
+  @IsIn(['EMAIL', 'SMS'])
+  channel?: 'EMAIL' | 'SMS';
 }
 
 export class OtpVerifyDto {

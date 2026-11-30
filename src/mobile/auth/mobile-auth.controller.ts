@@ -42,9 +42,9 @@ export class MobileAuthController {
   }
 
   @Post('otp/request')
-  @ApiOperation({ summary: 'Send a 6-digit OTP by SMS (when configured) or email' })
+  @ApiOperation({ summary: 'Send a 6-digit OTP by SMS (when explicitly enabled) or email' })
   requestOtp(@Body() body: OtpRequestDto, @Req() req: Request) {
-    return this.auth.requestOtp(body.lookupToken, body.email, clientIp(req));
+    return this.auth.requestOtp(body.lookupToken, body.email, clientIp(req), body.channel);
   }
 
   @Post('otp/verify')

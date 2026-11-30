@@ -37,16 +37,21 @@ import { generateId, generateVerificationCode } from '../../common/utils/id.util
 import { evaluateOnboarding } from './onboarding';
 import { buildSession } from './session.builder';
 
-const OTP_TTL_MIN = 10;
-const OTP_RESEND_COOLDOWN_S = 60;
-const OTP_MAX_SENDS_PER_HOUR = 5;
-const OTP_MAX_ATTEMPTS = 5;
+const DEFAULT_OTP_TTL_MIN = 10;
+const DEFAULT_OTP_RESEND_COOLDOWN_S = 60;
+const DEFAULT_OTP_MAX_SENDS_PER_HOUR = 5;
+const DEFAULT_OTP_MAX_ATTEMPTS = 5;
 const MAX_CLAIM_ATTEMPTS = 5;
+
+type FarmerMatch = Pick<
+  Farmer,
+  'id' | 'email' | 'emailVerifiedAt' | 'pendingEmail' | 'phoneNumber' | 'nin' | 'vin' | 'idNumber' | 'memberId'
+>;
 
 interface Matches {
   account: AuthedMobileAccount | null;
   adminUser: { id: string; fullName: string; username: string; email: string; role: AdminRole } | null;
-  farmers: Pick<Farmer, 'id' | 'email' | 'phoneNumber' | 'nin' | 'vin' | 'idNumber' | 'memberId'>[];
+  farmers: FarmerMatch[];
   wardAgent: WardAgent | null;
   lgaCoordinator: LgaCoordinator | null;
   supplier: Supplier | null;
@@ -84,8 +89,111 @@ export class MobileAuthService {
     private tokens: MobileTokenService,
   ) {}
 
+  private envInt(key: string, fallback: number, min: number, max: number): number {
+    const raw = Number(process.env[key]);
+    if (!Number.isFinite(raw)) return fallback;
+    return Math.min(max, Math.max(min, Math.trunc(raw)));
+  }
+
+  private get otpTtlMin(): number {
+    return this.envInt('OTP_EXPIRES_MINUTES', DEFAULT_OTP_TTL_MIN, 1, 60);
+  }
+
+  private get otpResendCooldownS(): number {
+    return this.envInt('OTP_RESEND_COOLDOWN_SECONDS', DEFAULT_OTP_RESEND_COOLDOWN_S, 1, 600);
+  }
+
+  private get otpMaxSendsPerHour(): number {
+    return this.envInt('OTP_MAX_SENDS_PER_HOUR', DEFAULT_OTP_MAX_SENDS_PER_HOUR, 1, 50);
+  }
+
+  private get otpMaxAttempts(): number {
+    return this.envInt('OTP_MAX_ATTEMPTS', DEFAULT_OTP_MAX_ATTEMPTS, 1, 20);
+  }
+
+  private phoneOtpAvailable(): boolean {
+    return process.env.PHONE_OTP_VERIFIED_ENABLED === 'true' && this.sms.enabled;
+  }
+
   private devEcho() {
-    return process.env.MOBILE_OTP_DEV_ECHO === 'true';
+    return process.env.NODE_ENV !== 'production' && process.env.MOBILE_OTP_DEV_ECHO === 'true';
+  }
+
+  private isValidEmail(value?: string | null): string | null {
+    const clean = (value || '').trim().toLowerCase();
+    if (!clean || clean.endsWith('.invalid')) return null;
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean) ? clean : null;
+  }
+
+  private async isEmailTakenByOtherAccount(
+    email: string,
+    excludeFarmerId?: string | null,
+    excludeAccountId?: string | null,
+  ): Promise<boolean> {
+    const emailEq = { equals: email, mode: 'insensitive' as const };
+    const [account, farmer, adminUser, wardAgent, lgaCoordinator, supplier, agroDealer, offTaker] =
+      await Promise.all([
+        this.prisma.mobileAccount.findFirst({
+          where: {
+            email: emailEq,
+            deletedAt: null,
+            ...(excludeAccountId ? { id: { not: excludeAccountId } } : {}),
+            ...(excludeFarmerId ? { OR: [{ farmerId: null }, { farmerId: { not: excludeFarmerId } }] } : {}),
+          },
+          select: { id: true },
+        }),
+        this.prisma.farmer.findFirst({
+          where: {
+            email: emailEq,
+            ...(excludeFarmerId ? { id: { not: excludeFarmerId } } : {}),
+          },
+          select: { id: true },
+        }),
+        this.prisma.adminUser.findFirst({ where: { email: emailEq }, select: { id: true } }),
+        this.prisma.wardAgent.findFirst({ where: { email: emailEq }, select: { id: true } }),
+        this.prisma.lgaCoordinator.findFirst({ where: { email: emailEq }, select: { id: true } }),
+        this.prisma.supplier.findFirst({ where: { email: emailEq }, select: { id: true } }),
+        this.prisma.agroDealer.findFirst({ where: { email: emailEq }, select: { id: true } }),
+        this.prisma.offTaker.findFirst({ where: { officialEmail: emailEq }, select: { id: true } }),
+      ]);
+    return !!(
+      account ||
+      farmer ||
+      adminUser ||
+      wardAgent ||
+      lgaCoordinator ||
+      supplier ||
+      agroDealer ||
+      offTaker
+    );
+  }
+
+  private async resolveMatchedFarmer(m: Matches): Promise<FarmerMatch | null> {
+    if (m.account?.farmerId) {
+      const fromMatches = m.farmers.find((f) => f.id === m.account!.farmerId);
+      if (fromMatches) return fromMatches;
+      const fetched = await this.prisma.farmer.findUnique({
+        where: { id: m.account.farmerId },
+        select: {
+          id: true,
+          email: true,
+          emailVerifiedAt: true,
+          pendingEmail: true,
+          phoneNumber: true,
+          nin: true,
+          vin: true,
+          idNumber: true,
+          memberId: true,
+        },
+      });
+      if (fetched) return fetched;
+    }
+    return (
+      m.farmers.find((f) => !!f.emailVerifiedAt && !!this.isValidEmail(f.email)) ||
+      m.farmers.find((f) => !!this.isValidEmail(f.email)) ||
+      m.farmers[0] ||
+      null
+    );
   }
 
   private parsePhone(phoneNumber: string, countryCode?: string): NormalizedPhone {
@@ -107,7 +215,18 @@ export class MobileAuthService {
       this.prisma.mobileAccount.findUnique({ where: { phoneNumber: p.e164 }, include: mobileAccountInclude }),
       this.prisma.farmer.findMany({
         where: { phoneNumber: { in: p.candidates } },
-        select: { id: true, email: true, phoneNumber: true, nin: true, vin: true, idNumber: true, memberId: true },
+        select: {
+          id: true,
+          email: true,
+          emailVerifiedAt: true,
+          pendingEmail: true,
+          phoneNumber: true,
+          nin: true,
+          vin: true,
+          idNumber: true,
+          memberId: true,
+        },
+        orderBy: [{ emailVerifiedAt: 'desc' }, { updatedAt: 'desc' }],
         take: 5,
       }),
       this.prisma.wardAgent.findFirst({ where: { phoneNumber: { in: p.candidates } }, orderBy: { createdAt: 'desc' } }),
@@ -146,7 +265,17 @@ export class MobileAuthService {
       }),
       this.prisma.farmer.findMany({
         where: { email: emailEq },
-        select: { id: true, email: true, phoneNumber: true, nin: true, vin: true, idNumber: true, memberId: true },
+        select: {
+          id: true,
+          email: true,
+          emailVerifiedAt: true,
+          pendingEmail: true,
+          phoneNumber: true,
+          nin: true,
+          vin: true,
+          idNumber: true,
+          memberId: true,
+        },
         take: 5,
       }),
       this.prisma.wardAgent.findFirst({ where: { email: emailEq }, orderBy: { createdAt: 'desc' } }),
@@ -195,50 +324,103 @@ export class MobileAuthService {
     this.lookupLimiter.check(`ip:${ip}`);
     const mode: 'PHONE' | 'EMAIL' = dto.mode === 'EMAIL' || (!dto.phoneNumber && !!dto.email) ? 'EMAIL' : 'PHONE';
 
-    let identifier: string;
     if (mode === 'EMAIL') {
-      identifier = this.parseEmail(dto.email || '');
-    } else {
-      const p = this.parsePhone(dto.phoneNumber || '', dto.countryCode);
-      identifier = p.e164;
+      const identifier = this.parseEmail(dto.email || '');
+      this.lookupLimiter.check(`id:${identifier}`);
+      return {
+        mode,
+        identifier,
+        lookupToken: this.tokens.signLookup({ identifier, identifierType: 'EMAIL', role: dto.role ?? null }),
+        delivery: {
+          channel: 'EMAIL' as const,
+          requiresEmail: false,
+          maskedPhone: null,
+          maskedEmail: maskEmail(identifier),
+          phoneOtpAvailable: false,
+        },
+        message: 'Verify this contact to continue.',
+      };
     }
 
+    const p = this.parsePhone(dto.phoneNumber || '', dto.countryCode);
+    const identifier = p.e164;
     this.lookupLimiter.check(`id:${identifier}`);
 
-    const smsAvailable = mode === 'PHONE' && this.sms.enabled;
+    const m = await this.findMatches(identifier, 'PHONE');
+    const matchedFarmer = await this.resolveMatchedFarmer(m);
+    const farmerFound = !!matchedFarmer;
+
+    if (dto.role === 'FARMER' && !farmerFound) {
+      throw new NotFoundException(
+        'We could not find a registered farmer with this phone number. Check the number or tap "Create an account" to register.',
+      );
+    }
+
+    const existingEmail =
+      this.isValidEmail(matchedFarmer?.email) || this.isValidEmail(m.account?.email);
+    const pendingEmail = !existingEmail ? this.isValidEmail(matchedFarmer?.pendingEmail) : null;
+    const emailStatus: 'VERIFIED' | 'REGISTERED' | 'PENDING' | 'NONE' = existingEmail
+      ? matchedFarmer?.emailVerifiedAt || m.account?.emailVerifiedAt
+        ? 'VERIFIED'
+        : 'REGISTERED'
+      : pendingEmail
+        ? 'PENDING'
+        : 'NONE';
 
     return {
       mode,
       identifier,
-      lookupToken: this.tokens.signLookup({ identifier, identifierType: mode }),
+      lookupToken: this.tokens.signLookup({
+        identifier,
+        identifierType: 'PHONE',
+        farmerId: matchedFarmer?.id ?? null,
+        role: dto.role ?? null,
+      }),
       delivery: {
-        channel: smsAvailable ? 'SMS' : 'EMAIL',
-        requiresEmail: mode === 'PHONE' && !smsAvailable,
-        maskedPhone: mode === 'PHONE' ? maskPhone(identifier) : null,
-        maskedEmail: mode === 'EMAIL' ? maskEmail(identifier) : null,
+        channel: 'EMAIL' as const,
+        requiresEmail: !existingEmail,
+        maskedPhone: maskPhone(identifier),
+        maskedEmail: existingEmail ? maskEmail(existingEmail) : null,
+        emailStatus,
+        existingEmail,
+        emailLocked: !!existingEmail,
+        farmerFound,
+        phoneOtpAvailable: this.phoneOtpAvailable(),
       },
-      message:
-        'Verify this contact to continue. For your security, NFSG does not reveal whether an account exists until verification is complete.',
+      message: existingEmail
+        ? 'We found your registered farmer account. Send a verification code to your email to continue.'
+        : 'We found your farmer record. Add your email address to verify your identity and secure your account.',
     };
   }
 
   // ── 2. Request OTP ─────────────────────────────────────────────────────────
 
-  async requestOtp(lookupToken: string, providedEmail: string | undefined, ip: string) {
+  async requestOtp(
+    lookupToken: string,
+    providedEmail: string | undefined,
+    ip: string,
+    channel?: 'EMAIL' | 'SMS',
+  ) {
     this.otpRequestLimiter.check(`ip:${ip}`);
-    const { identifier, identifierType } = this.tokens.verify<{ identifier: string; identifierType: 'PHONE' | 'EMAIL' }>(
-      lookupToken,
-      'mobile_lookup',
-    );
+    const payload = this.tokens.verify<{
+      identifier: string;
+      identifierType: 'PHONE' | 'EMAIL';
+      farmerId?: string | null;
+      role?: PublicRegistrationRole | null;
+    }>(lookupToken, 'mobile_lookup');
+    const { identifier, identifierType, farmerId, role } = payload;
     this.otpRequestLimiter.check(`id:${identifier}`);
 
-    const smsDelivery = identifierType === 'PHONE' && this.sms.enabled && !providedEmail;
+    if (channel === 'SMS' && !this.phoneOtpAvailable()) {
+      throw new BadRequestException('Phone SMS verification is currently unavailable. Please use Email OTP.');
+    }
+    const smsDelivery = channel === 'SMS' && this.phoneOtpAvailable();
 
     let email = '';
-    let emailSource: 'SMS' | 'USER_PROVIDED' = 'USER_PROVIDED';
+    let emailSource: 'SMS' | 'RECORD' | 'USER_PROVIDED' = 'USER_PROVIDED';
+    let targetFarmer: FarmerMatch | null = null;
 
     if (smsDelivery) {
-      // The phone number itself is the verified channel. No email is needed.
       emailSource = 'SMS';
     } else if (identifierType === 'EMAIL') {
       email = this.parseEmail(identifier);
@@ -246,28 +428,93 @@ export class MobileAuthService {
         throw new BadRequestException('Use the same email address you entered to sign in.');
       }
     } else {
-      // Email fallback while SMS delivery is not provisioned. The code goes to
-      // the email the caller supplies, not to a value looked up from the NFSG
-      // database, so this response cannot reveal whether the phone is registered.
-      if (!providedEmail) {
-        throw new BadRequestException('Enter an email address to receive your verification code.');
+      const m = await this.findMatches(identifier, 'PHONE');
+      if (farmerId) {
+        targetFarmer =
+          m.farmers.find((f) => f.id === farmerId) ||
+          (await this.prisma.farmer.findUnique({
+            where: { id: farmerId },
+            select: {
+              id: true,
+              email: true,
+              emailVerifiedAt: true,
+              pendingEmail: true,
+              phoneNumber: true,
+              nin: true,
+              vin: true,
+              idNumber: true,
+              memberId: true,
+            },
+          }));
+      } else {
+        targetFarmer = await this.resolveMatchedFarmer(m);
       }
-      email = this.parseEmail(providedEmail);
+
+      if (role === 'FARMER' && !targetFarmer) {
+        throw new NotFoundException('We could not find a registered farmer with this phone number.');
+      }
+
+      const linkedAccount =
+        m.account ||
+        (targetFarmer
+          ? await this.prisma.mobileAccount.findUnique({
+              where: { farmerId: targetFarmer.id },
+              include: mobileAccountInclude,
+            })
+          : null);
+
+      const existingEmail =
+        this.isValidEmail(targetFarmer?.email) || this.isValidEmail(linkedAccount?.email);
+
+      if (existingEmail) {
+        if (providedEmail && this.parseEmail(providedEmail) !== existingEmail) {
+          throw new BadRequestException('Use the email address already registered on your farmer profile.');
+        }
+        email = existingEmail;
+        emailSource = 'RECORD';
+      } else {
+        if (!providedEmail) {
+          throw new BadRequestException('Enter an email address to receive your verification code.');
+        }
+        email = this.parseEmail(providedEmail);
+        const taken = await this.isEmailTakenByOtherAccount(email, targetFarmer?.id, linkedAccount?.id);
+        if (taken) {
+          throw new ConflictException(
+            'This email address is already associated with another NFSG account. Please use a different email address.',
+          );
+        }
+        if (targetFarmer) {
+          await this.prisma.farmer.update({
+            where: { id: targetFarmer.id },
+            data: { pendingEmail: email },
+          });
+        }
+        emailSource = 'USER_PROVIDED';
+      }
     }
     email = email.trim().toLowerCase();
 
+    const ttlMin = this.otpTtlMin;
+    const cooldownS = this.otpResendCooldownS;
+    const maxSends = this.otpMaxSendsPerHour;
+    const maxAttempts = this.otpMaxAttempts;
+
     const hourAgo = new Date(Date.now() - 3600_000);
     const recent = await this.prisma.mobileOtpChallenge.findMany({
-      where: { identifier, createdAt: { gte: hourAgo } },
+      where: {
+        identifier,
+        createdAt: { gte: hourAgo },
+        OR: [{ deliveryStatus: null }, { deliveryStatus: { not: 'FAILED' } }],
+      },
       orderBy: { lastSentAt: 'desc' },
     });
     const sends = recent.reduce((s, c) => s + c.sendCount, 0);
-    if (sends >= OTP_MAX_SENDS_PER_HOUR) {
+    if (sends >= maxSends) {
       throw new HttpException('Too many codes requested. Please try again in an hour.', HttpStatus.TOO_MANY_REQUESTS);
     }
     const last = recent[0];
     if (last) {
-      const wait = OTP_RESEND_COOLDOWN_S - Math.floor((Date.now() - last.lastSentAt.getTime()) / 1000);
+      const wait = cooldownS - Math.floor((Date.now() - last.lastSentAt.getTime()) / 1000);
       if (wait > 0) {
         throw new HttpException(
           { message: `Please wait ${wait}s before requesting another code.`, retryAfter: wait },
@@ -289,9 +536,10 @@ export class MobileAuthService {
         phoneNumber: identifierType === 'PHONE' ? identifier : null,
         email,
         emailSource,
+        targetFarmerId: targetFarmer?.id ?? null,
         codeHash: 'pending',
-        expiresAt: new Date(Date.now() + OTP_TTL_MIN * 60_000),
-        maxAttempts: OTP_MAX_ATTEMPTS,
+        expiresAt: new Date(Date.now() + ttlMin * 60_000),
+        maxAttempts,
         ipAddress: ip?.slice(0, 64),
       },
     });
@@ -301,14 +549,15 @@ export class MobileAuthService {
     });
 
     let sent: boolean | string = false;
+    let deliveryErrorHint: string | undefined;
     if (smsDelivery) {
       const attemptedAt = new Date();
-      sent = await this.sms.sendOtp(identifier, code, OTP_TTL_MIN);
+      sent = await this.sms.sendOtp(identifier, code, ttlMin);
       await this.prisma.mobileOtpChallenge.update({
         where: { id: challenge.id },
         data: {
           deliveryProvider: 'SMS',
-          deliveryStatus: sent ? 'SENT' : 'FAILED',
+          deliveryStatus: sent ? 'SENT' : this.devEcho() ? 'DEV_ECHO' : 'FAILED',
           deliveryAttemptedAt: attemptedAt,
           deliveryCompletedAt: new Date(),
         },
@@ -317,16 +566,17 @@ export class MobileAuthService {
       const emailResult = await this.mail.sendMobileOtpDetailed({
         email,
         code,
-        expiresInMinutes: OTP_TTL_MIN,
+        expiresInMinutes: ttlMin,
         challengeId: challenge.id,
         purpose: 'AUTH',
       });
       sent = emailResult.ok;
+      deliveryErrorHint = emailResult.error;
       await this.prisma.mobileOtpChallenge.update({
         where: { id: challenge.id },
         data: {
           deliveryProvider: emailResult.provider,
-          deliveryStatus: emailResult.status,
+          deliveryStatus: !sent && this.devEcho() ? 'DEV_ECHO' : emailResult.status,
           deliveryError: emailResult.error ?? null,
           deliveryAttemptedAt: emailResult.attemptedAt,
           deliveryCompletedAt: emailResult.completedAt,
@@ -341,10 +591,16 @@ export class MobileAuthService {
       });
     }
     if (!sent && !this.devEcho()) {
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: { consumedAt: new Date() },
+      });
+      const devSuffix =
+        process.env.NODE_ENV !== 'production' && deliveryErrorHint ? ` (${deliveryErrorHint})` : '';
       throw new ServiceUnavailableException(
         smsDelivery
           ? 'We could not send the SMS verification code right now. Please try again shortly.'
-          : 'We could not send the verification email right now. Please try again shortly.',
+          : `We could not send the verification email right now. Please try again shortly.${devSuffix}`,
       );
     }
 
@@ -353,8 +609,8 @@ export class MobileAuthService {
       deliveryChannel: smsDelivery ? 'SMS' : 'EMAIL',
       maskedEmail: smsDelivery ? null : maskEmail(email),
       maskedPhone: smsDelivery ? maskPhone(identifier) : null,
-      expiresIn: OTP_TTL_MIN * 60,
-      resendIn: OTP_RESEND_COOLDOWN_S,
+      expiresIn: ttlMin * 60,
+      resendIn: cooldownS,
       ...(this.devEcho() ? { devCode: code, devNotice: 'MOBILE_OTP_DEV_ECHO is enabled (non-production only)' } : {}),
     };
   }
@@ -373,29 +629,38 @@ export class MobileAuthService {
     const state = dto.state.trim();
     const lga = dto.lga.trim();
 
-    // Email is the primary OTP channel for all roles; Farmers may also opt for Phone OTP.
+    // Email is the primary OTP channel for all roles; Phone OTP is only used when explicitly enabled.
     const isFarmer = dto.role === 'FARMER';
-    const usePhoneOtp = isFarmer && dto.otpChannel === 'PHONE';
+    const usePhoneOtp = isFarmer && dto.otpChannel === 'PHONE' && this.phoneOtpAvailable();
     const identifierType: 'PHONE' | 'EMAIL' = usePhoneOtp ? 'PHONE' : 'EMAIL';
     const identifier = usePhoneOtp ? phone.e164 : email;
-    const smsDelivery = usePhoneOtp && this.sms.enabled;
+    const smsDelivery = usePhoneOtp;
     const emailSource: 'SMS' | 'USER_PROVIDED' = smsDelivery ? 'SMS' : 'USER_PROVIDED';
 
     this.otpRequestLimiter.check(`ip:${ip}`);
     this.otpRequestLimiter.check(`id:${identifier}`);
 
+    const ttlMin = this.otpTtlMin;
+    const cooldownS = this.otpResendCooldownS;
+    const maxSends = this.otpMaxSendsPerHour;
+    const maxAttempts = this.otpMaxAttempts;
+
     const hourAgo = new Date(Date.now() - 3600_000);
     const recent = await this.prisma.mobileOtpChallenge.findMany({
-      where: { identifier, createdAt: { gte: hourAgo } },
+      where: {
+        identifier,
+        createdAt: { gte: hourAgo },
+        OR: [{ deliveryStatus: null }, { deliveryStatus: { not: 'FAILED' } }],
+      },
       orderBy: { lastSentAt: 'desc' },
     });
     const sends = recent.reduce((s, c) => s + c.sendCount, 0);
-    if (sends >= OTP_MAX_SENDS_PER_HOUR) {
+    if (sends >= maxSends) {
       throw new HttpException('Too many codes requested. Please try again in an hour.', HttpStatus.TOO_MANY_REQUESTS);
     }
     const last = recent[0];
     if (last) {
-      const wait = OTP_RESEND_COOLDOWN_S - Math.floor((Date.now() - last.lastSentAt.getTime()) / 1000);
+      const wait = cooldownS - Math.floor((Date.now() - last.lastSentAt.getTime()) / 1000);
       if (wait > 0) {
         throw new HttpException(
           { message: `Please wait ${wait}s before requesting another code.`, retryAfter: wait },
@@ -427,8 +692,8 @@ export class MobileAuthService {
           lga,
         },
         codeHash: 'pending',
-        expiresAt: new Date(Date.now() + OTP_TTL_MIN * 60_000),
-        maxAttempts: OTP_MAX_ATTEMPTS,
+        expiresAt: new Date(Date.now() + ttlMin * 60_000),
+        maxAttempts,
         ipAddress: ip?.slice(0, 64),
       },
     });
@@ -438,14 +703,15 @@ export class MobileAuthService {
     });
 
     let sent: boolean | string = false;
+    let deliveryErrorHint: string | undefined;
     if (smsDelivery) {
       const attemptedAt = new Date();
-      sent = await this.sms.sendOtp(phone.e164, code, OTP_TTL_MIN);
+      sent = await this.sms.sendOtp(phone.e164, code, ttlMin);
       await this.prisma.mobileOtpChallenge.update({
         where: { id: challenge.id },
         data: {
           deliveryProvider: 'SMS',
-          deliveryStatus: sent ? 'SENT' : 'FAILED',
+          deliveryStatus: sent ? 'SENT' : this.devEcho() ? 'DEV_ECHO' : 'FAILED',
           deliveryAttemptedAt: attemptedAt,
           deliveryCompletedAt: new Date(),
         },
@@ -454,16 +720,17 @@ export class MobileAuthService {
       const emailResult = await this.mail.sendMobileOtpDetailed({
         email,
         code,
-        expiresInMinutes: OTP_TTL_MIN,
+        expiresInMinutes: ttlMin,
         challengeId: challenge.id,
         purpose: 'REGISTER',
       });
       sent = emailResult.ok;
+      deliveryErrorHint = emailResult.error;
       await this.prisma.mobileOtpChallenge.update({
         where: { id: challenge.id },
         data: {
           deliveryProvider: emailResult.provider,
-          deliveryStatus: emailResult.status,
+          deliveryStatus: !sent && this.devEcho() ? 'DEV_ECHO' : emailResult.status,
           deliveryError: emailResult.error ?? null,
           deliveryAttemptedAt: emailResult.attemptedAt,
           deliveryCompletedAt: emailResult.completedAt,
@@ -478,10 +745,16 @@ export class MobileAuthService {
       });
     }
     if (!sent && !this.devEcho()) {
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: { consumedAt: new Date() },
+      });
+      const devSuffix =
+        process.env.NODE_ENV !== 'production' && deliveryErrorHint ? ` (${deliveryErrorHint})` : '';
       throw new ServiceUnavailableException(
         smsDelivery
           ? 'We could not send the SMS verification code right now. Please try again shortly.'
-          : 'We could not send the verification email right now. Please try again shortly.',
+          : `We could not send the verification email right now. Please try again shortly.${devSuffix}`,
       );
     }
 
@@ -492,8 +765,8 @@ export class MobileAuthService {
       deliveryChannel: smsDelivery ? 'SMS' : 'EMAIL',
       maskedEmail: smsDelivery ? null : maskEmail(email),
       maskedPhone: smsDelivery ? maskPhone(phone.e164) : null,
-      expiresIn: OTP_TTL_MIN * 60,
-      resendIn: OTP_RESEND_COOLDOWN_S,
+      expiresIn: ttlMin * 60,
+      resendIn: cooldownS,
       role: dto.role,
       ...(this.devEcho() ? { devCode: code, devNotice: 'MOBILE_OTP_DEV_ECHO is enabled (non-production only)' } : {}),
     };
@@ -535,28 +808,76 @@ export class MobileAuthService {
     const identifier = ch.identifier || ch.phoneNumber || ch.email;
     const m = await this.findMatches(identifier, identifierType);
 
+    let targetFarmer: FarmerMatch | null = null;
+    if (ch.targetFarmerId) {
+      targetFarmer =
+        m.farmers.find((f) => f.id === ch.targetFarmerId) ||
+        (await this.prisma.farmer.findUnique({
+          where: { id: ch.targetFarmerId },
+          select: {
+            id: true,
+            email: true,
+            emailVerifiedAt: true,
+            pendingEmail: true,
+            phoneNumber: true,
+            nin: true,
+            vin: true,
+            idNumber: true,
+            memberId: true,
+          },
+        }));
+      if (targetFarmer) {
+        m.farmers = [targetFarmer];
+      }
+    } else if (m.farmers.length === 1) {
+      targetFarmer = m.farmers[0];
+    }
+
     const smsVerified = ch.emailSource === 'SMS';
-    const verifiedEmail = (ch.email || '').trim().toLowerCase();
-    const recordEmail = this.recordEmail(m)?.trim().toLowerCase() || null;
+    const verifiedEmail = this.isValidEmail(ch.email) || '';
+    const recordEmail = this.isValidEmail(this.recordEmail(m));
+    const targetFarmerExistingEmail = this.isValidEmail(targetFarmer?.email);
     const farmerMissingEmail =
-      identifierType === 'PHONE' && m.farmers.length === 1 && !m.farmers[0].email && !!verifiedEmail;
-    // SMS proves control of the phone itself. Email fallback only proves the
-    // email, so it may only unlock a record whose registered email matches —
-    // unless an existing farmer record has no email yet and the farmer supplies one.
-    const recordVerified =
+      identifierType === 'PHONE' && !!targetFarmer && !targetFarmerExistingEmail && !!verifiedEmail;
+
+    let recordVerified =
       smsVerified || (!!verifiedEmail && verifiedEmail === recordEmail) || farmerMissingEmail;
 
-    if (farmerMissingEmail) {
-      const emailTaken = await this.prisma.farmer.findFirst({
-        where: { email: { equals: verifiedEmail, mode: 'insensitive' }, id: { not: m.farmers[0].id } },
-        select: { id: true },
-      });
-      if (!emailTaken) {
+    if (identifierType === 'PHONE' && targetFarmer && verifiedEmail) {
+      if (targetFarmerExistingEmail) {
+        recordVerified = smsVerified || verifiedEmail === targetFarmerExistingEmail;
+        if (recordVerified && (!targetFarmer.emailVerifiedAt || targetFarmer.pendingEmail)) {
+          await this.prisma.farmer.update({
+            where: { id: targetFarmer.id },
+            data: {
+              emailVerifiedAt: targetFarmer.emailVerifiedAt ?? new Date(),
+              pendingEmail: null,
+            },
+          });
+          targetFarmer.emailVerifiedAt = targetFarmer.emailVerifiedAt ?? new Date();
+          targetFarmer.pendingEmail = null;
+        }
+      } else {
+        const emailTaken = await this.isEmailTakenByOtherAccount(
+          verifiedEmail,
+          targetFarmer.id,
+          m.account?.id,
+        );
+        if (emailTaken) {
+          throw new ConflictException('This email address is already associated with another NFSG account.');
+        }
         await this.prisma.farmer.update({
-          where: { id: m.farmers[0].id },
-          data: { email: verifiedEmail },
+          where: { id: targetFarmer.id },
+          data: {
+            email: verifiedEmail,
+            emailVerifiedAt: new Date(),
+            pendingEmail: null,
+          },
         });
-        m.farmers[0].email = verifiedEmail;
+        targetFarmer.email = verifiedEmail;
+        targetFarmer.emailVerifiedAt = new Date();
+        targetFarmer.pendingEmail = null;
+        recordVerified = true;
       }
     }
 
@@ -568,14 +889,22 @@ export class MobileAuthService {
           })
         : null;
 
+    const accountByFarmer =
+      recordVerified && targetFarmer
+        ? await this.prisma.mobileAccount.findUnique({
+            where: { farmerId: targetFarmer.id },
+            include: mobileAccountInclude,
+          })
+        : null;
+
     // Resolve only an account the caller has actually proven control of.
     let account: AuthedMobileAccount | null;
     if (identifierType === 'EMAIL') {
-      account = m.account || accountByEmail;
+      account = m.account || accountByEmail || accountByFarmer;
     } else if (smsVerified) {
-      account = m.account || accountByEmail;
+      account = m.account || accountByEmail || accountByFarmer;
     } else {
-      account = accountByEmail;
+      account = accountByEmail || accountByFarmer;
       if (!account && m.account && m.account.email.trim().toLowerCase() === verifiedEmail) account = m.account;
     }
 
@@ -674,10 +1003,11 @@ export class MobileAuthService {
     m: Matches,
   ) {
     const resolvedEmail = verifiedEmail || (recordVerified ? this.recordEmail(m)?.trim().toLowerCase() : null) || '';
+    const hasPlaceholderEmail = !account.email || account.email.endsWith('.invalid');
     const data: Record<string, any> = {
       lastLoginAt: new Date(),
       ...(verifiedEmail ? { emailVerifiedAt: account.emailVerifiedAt ?? new Date() } : {}),
-      ...(!account.email && resolvedEmail ? { email: resolvedEmail } : {}),
+      ...(hasPlaceholderEmail && resolvedEmail ? { email: resolvedEmail } : {}),
     };
 
     // Fill a missing phone only when it was verified by SMS and is unused.
@@ -740,9 +1070,12 @@ export class MobileAuthService {
       }
     }
     if (verifiedEmail && account.farmerId) {
-      await this.prisma.farmer.update({
-        where: { id: account.farmerId },
-        data: { email: verifiedEmail },
+      await this.prisma.farmer.updateMany({
+        where: {
+          id: account.farmerId,
+          OR: [{ email: null }, { email: { equals: verifiedEmail, mode: 'insensitive' } }],
+        },
+        data: { email: verifiedEmail, emailVerifiedAt: new Date(), pendingEmail: null },
       }).catch(() => {});
     }
     if (recordVerified && !account.farmerId && m.farmers.length > 1) {

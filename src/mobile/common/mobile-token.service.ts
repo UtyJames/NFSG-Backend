@@ -42,7 +42,12 @@ export class MobileTokenService {
     return this.jwt.sign({ sub: admin.id, email: admin.email, role: admin.role });
   }
 
-  signLookup(payload: { identifier: string; identifierType: 'PHONE' | 'EMAIL' }) {
+  signLookup(payload: {
+    identifier: string;
+    identifierType: 'PHONE' | 'EMAIL';
+    farmerId?: string | null;
+    role?: string | null;
+  }) {
     return this.jwt.sign(
       { identifier: payload.identifier, identifierType: payload.identifierType, typ: 'mobile_lookup' },
       { secret: this.secret, expiresIn: 15 * 60, audience: 'nfsg-mobile' },
