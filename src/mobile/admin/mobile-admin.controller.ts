@@ -118,19 +118,54 @@ export class MobileAdminController {
 
   @Patch('farms/:id/review')
   async reviewFarm(@Param('id') id: string, @Body() body: FarmReviewDto, @CurrentUser() user: Admin) {
-    const farm = await this.prisma.farm.findUnique({ where: { id }, include: { farmer: { include: { mobileAccount: true } } } });
+    const farm = await this.prisma.farm.findUnique({
+      where: { id },
+      include: {
+        farmer: { include: { mobileAccount: true } },
+        measurements: { where: { source: 'AGENT' }, orderBy: { createdAt: 'desc' }, take: 5 },
+      },
+    });
     if (!farm) throw new NotFoundException('Farm not found');
-    if (body.decision === 'VERIFIED' && body.verifiedAreaHa == null && farm.measuredAreaHa == null) {
+    const latestAgentMeas = farm.measurements[0] ?? null;
+    const computedHa = latestAgentMeas ? +(latestAgentMeas.areaSqm / 10000).toFixed(4) : null;
+    const verifiedAreaHa =
+      body.decision === 'VERIFIED' ? body.verifiedAreaHa ?? computedHa ?? farm.measuredAreaHa : farm.verifiedAreaHa;
+    if (body.decision === 'VERIFIED' && verifiedAreaHa == null) {
       throw new BadRequestException('Provide the verified area');
+    }
+    if (latestAgentMeas && (body.decision === 'VERIFIED' || body.decision === 'REJECTED')) {
+      await this.prisma.farmMeasurement.update({
+        where: { id: latestAgentMeas.id },
+        data: {
+          reviewStatus: body.decision === 'VERIFIED' ? 'APPROVED' : 'REJECTED',
+          reviewedByRole: 'ADMIN',
+          reviewedById: user.id,
+          reviewedByName: user.fullName || 'NFSG Admin',
+          reviewedAt: new Date(),
+          reviewNote: body.note ?? null,
+        },
+      });
+      if (body.decision === 'VERIFIED') {
+        await this.prisma.farmMeasurement.updateMany({
+          where: { farmId: id, id: { not: latestAgentMeas.id } },
+          data: { reviewStatus: 'SUPERSEDED' },
+        });
+      }
     }
     const updated = await this.prisma.farm.update({
       where: { id },
       data: {
         status: body.decision,
         reviewNote: body.note ?? null,
-        verifiedAreaHa: body.decision === 'VERIFIED' ? body.verifiedAreaHa ?? farm.measuredAreaHa : farm.verifiedAreaHa,
+        verifiedAreaHa,
         verifiedAt: body.decision === 'VERIFIED' ? new Date() : null,
         verifiedBy: user.id,
+        ...(body.decision === 'VERIFIED' && latestAgentMeas?.wardAgentId
+          ? { mappedByAgentId: latestAgentMeas.wardAgentId }
+          : {}),
+        ...(body.decision === 'VERIFIED' && latestAgentMeas?.photos
+          ? { photos: latestAgentMeas.photos as any }
+          : {}),
       },
     });
     await this.notify(

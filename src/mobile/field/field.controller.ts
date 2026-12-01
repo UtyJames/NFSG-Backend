@@ -1,7 +1,7 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
-import { AuthedMobileAccount, CurrentMobileAccount, MobileAuthGuard, MobileRoles } from '../common/mobile-auth.guard';
+import { AllowPendingAccount, AuthedMobileAccount, CurrentMobileAccount, MobileAuthGuard, MobileRoles } from '../common/mobile-auth.guard';
 import { AssignWardAgentDto, FieldVisitDto, PageQueryDto } from '../dto/mobile.dto';
 import { LgaCoordinatorService, WardAgentService } from './field.service';
 
@@ -14,21 +14,27 @@ import { LgaCoordinatorService, WardAgentService } from './field.service';
 export class WardAgentController {
   constructor(private svc: WardAgentService) {}
 
+  @AllowPendingAccount()
   @Get('dashboard') dashboard(@CurrentMobileAccount() a: AuthedMobileAccount) {
     return this.svc.dashboard(a);
   }
+  @AllowPendingAccount()
   @Get('farmers') farmers(@CurrentMobileAccount() a: AuthedMobileAccount, @Query() q: PageQueryDto) {
     return this.svc.farmers(a, q);
   }
+  @AllowPendingAccount()
   @Get('farmers/:id') farmer(@CurrentMobileAccount() a: AuthedMobileAccount, @Param('id') id: string) {
     return this.svc.farmer(a, id);
   }
+  @AllowPendingAccount()
   @Get('verifications') queue(@CurrentMobileAccount() a: AuthedMobileAccount, @Query() q: PageQueryDto) {
     return this.svc.queue(a, q);
   }
+  @AllowPendingAccount()
   @Get('map') map(@CurrentMobileAccount() a: AuthedMobileAccount) {
     return this.svc.mapPoints(a);
   }
+  @AllowPendingAccount()
   @Get('visits') visits(@CurrentMobileAccount() a: AuthedMobileAccount, @Query() q: PageQueryDto) {
     return this.svc.visits(a, q);
   }
@@ -78,5 +84,13 @@ export class LgaCoordinatorController {
     @Body() body: AssignWardAgentDto,
   ) {
     return this.svc.assignWardAgentToFarmer(a, farmerId, body);
+  }
+
+  @Patch('farms/:farmId/review') reviewFarm(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('farmId') farmId: string,
+    @Body() body: { decision: 'VERIFIED' | 'REJECTED'; measurementId?: string; verifiedAreaHa?: number; note?: string },
+  ) {
+    return this.svc.reviewFarm(a, farmId, body);
   }
 }

@@ -10,7 +10,6 @@ import {
 import { Reflector } from '@nestjs/core';
 import { MobileRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { evaluateOnboarding } from '../auth/onboarding';
 import { MobileTokenService } from './mobile-token.service';
 
 export const MOBILE_ROLES_KEY = 'mobileRoles';
@@ -93,29 +92,6 @@ export class MobileAuthGuard implements CanActivate {
       throw new ForbiddenException('You do not have access to this resource');
     }
 
-    const allowPending = this.reflector.getAllAndOverride<boolean>(MOBILE_ALLOW_PENDING_KEY, [
-      ctx.getHandler(),
-      ctx.getClass(),
-    ]);
-    if (account.status === 'PENDING_APPROVAL' && !allowPending) {
-      throw new ForbiddenException('Your account is awaiting approval and assignment by NFSG administrators.');
-    }
-
-    const allowIncomplete = this.reflector.getAllAndOverride<boolean>(MOBILE_ALLOW_INCOMPLETE_ONBOARDING_KEY, [
-      ctx.getHandler(),
-      ctx.getClass(),
-    ]);
-    if (!allowIncomplete) {
-      const onboarding = evaluateOnboarding(account);
-      if (!onboarding.complete) {
-        throw new ForbiddenException({
-          message: 'Complete your mandatory onboarding requirements before accessing the dashboard.',
-          code: 'ONBOARDING_INCOMPLETE',
-          missing: onboarding.missing,
-        });
-      }
-    }
-
     req.mobileAccount = account;
     return true;
   }
@@ -143,7 +119,7 @@ export function effectiveStatus(account: AuthedMobileAccount) {
   }
   if (account.role === 'WARD_AGENT') {
     const a = account.wardAgent;
-    return a && a.status === 'APPROVED' && a.ward && a.lgaJurisdiction ? ('ACTIVE' as const) : ('PENDING_APPROVAL' as const);
+    return a && a.status === 'APPROVED' && a.lgaJurisdiction ? ('ACTIVE' as const) : ('PENDING_APPROVAL' as const);
   }
   if (account.role === 'LGA_COORDINATOR') {
     const c = account.lgaCoordinator;

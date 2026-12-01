@@ -259,6 +259,7 @@ model WardAgent {
 
   mobileAccount      MobileAccount?
   assignedFarmers    FarmerAgentAssignment[]
+  mappedFarms        Farm[]
 
   @@index([phoneNumber])
   @@index([verificationCode])
@@ -446,9 +447,12 @@ model Farm {
   isPrimary      Boolean           @default(false)
   status         FarmStatus        @default(DRAFT)
   reviewNote     String?
-  verifiedAt     DateTime?
-  verifiedBy     String?
-  submittedAt    DateTime?
+  verifiedAt      DateTime?
+  verifiedBy      String?
+  mappedByAgentId String?
+  mappedByAgent   WardAgent?        @relation(fields: [mappedByAgentId], references: [id], onDelete: SetNull)
+  photos          Json?             // string[] of approved/farm photo URLs
+  submittedAt     DateTime?
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
 
@@ -477,6 +481,14 @@ model FarmMeasurement {
   startedAt     DateTime?
   completedAt   DateTime?
   clientId      String?           @unique // idempotency key for offline sync
+  wardAgentId   String?
+  photos        Json?             // string[] of farm photo URLs uploaded by ward agent
+  reviewStatus  String            @default("PENDING") // PENDING | APPROVED | REJECTED
+  reviewedByRole String?          // LGA_COORDINATOR | ADMIN
+  reviewedById   String?
+  reviewedByName String?
+  reviewedAt     DateTime?
+  reviewNote     String?
   createdAt     DateTime          @default(now())
 
   visit         FieldVisit?

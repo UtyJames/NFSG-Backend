@@ -112,4 +112,30 @@ export class AdminController {
   getChartData() {
     return this.adminService.getChartData();
   }
+
+  @Get('farms')
+  @ApiOperation({ summary: 'List mapped farms for verification and approval' })
+  listFarms(
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+    @Query('state') state?: string,
+    @Query('lga') lga?: string,
+  ) {
+    return this.adminService.listFarms({ status, search, state, lga });
+  }
+
+  @Get('farms/:id')
+  @ApiOperation({ summary: 'Get mapped farm details, agent attribution, photos, and polygon' })
+  getFarmDetail(@Param('id') id: string) {
+    return this.adminService.getFarmDetail(id);
+  }
+
+  @Patch('farms/:id/review')
+  @ApiOperation({ summary: 'Approve or reject a mapped farm' })
+  reviewFarm(
+    @Param('id') id: string,
+    @Body() body: { decision: 'VERIFIED' | 'REJECTED' | 'UNDER_REVIEW'; verifiedAreaHa?: number; note?: string; measurementId?: string; approvedSource?: 'FARMER' | 'AGENT' },
+  ) {
+    return this.adminService.reviewFarm(id, body);
+  }
 }

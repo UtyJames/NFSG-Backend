@@ -61,23 +61,47 @@ function searchFilter(search?: string): Prisma.FarmerWhereInput {
 
 @Injectable()
 export class WardAgentService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private messaging: MessagingService,
+    private push: PushNotificationService,
+  ) {}
 
   private scope(account: AuthedMobileAccount): Prisma.FarmerWhereInput {
     const a = account.wardAgent;
-    if (!a || a.status !== 'APPROVED' || !a.ward) throw new ForbiddenException('No approved ward assignment');
-    return { state: ieq(a.state), lga: ieq(a.lgaJurisdiction), ward: ieq(a.ward) };
+    if (!a || !a.lgaJurisdiction) {
+      throw new ForbiddenException('No approved LGA/ward assignment');
+    }
+    return a.ward
+      ? { state: ieq(a.state), lga: ieq(a.lgaJurisdiction), ward: ieq(a.ward) }
+      : { state: ieq(a.state), lga: ieq(a.lgaJurisdiction) };
   }
 
   private lgaScope(account: AuthedMobileAccount): Prisma.FarmerWhereInput {
     const a = account.wardAgent;
-    if (!a || a.status !== 'APPROVED' || !a.lgaJurisdiction) {
+    if (!a || !a.lgaJurisdiction) {
       throw new ForbiddenException('No approved LGA assignment');
     }
     return { state: ieq(a.state), lga: ieq(a.lgaJurisdiction) };
   }
 
   async dashboard(account: AuthedMobileAccount) {
+    const a = account.wardAgent;
+    if (!a || !a.lgaJurisdiction) {
+      return {
+        assignment: {
+          agentId: a?.agentId ?? '',
+          fullName: a?.fullName ?? 'Ward Agent',
+          state: a?.state ?? '',
+          lga: a?.lgaJurisdiction ?? '',
+          ward: a?.ward ?? null,
+        },
+        stats: { totalFarmers: 0, pendingVerifications: 0, completedVisits: 0, visitsThisWeek: 0 },
+        attention: { overdueVerifications: 0, farmersMissingId: 0 },
+        verificationQueue: [],
+        recentVisits: [],
+      };
+    }
     const scope = this.scope(account);
     const weekAgo = new Date(Date.now() - 7 * 86400_000);
     const [totalFarmers, pendingFarms, completedVisits, visitsThisWeek, staleFarms, missingId, recentVisits, queue] =
@@ -101,9 +125,15 @@ export class WardAgentService {
           include: { farmer: { select: { id: true, fullName: true, memberId: true, phoneNumber: true } } },
         }),
       ]);
-    const a = account.wardAgent!;
+    const agent = account.wardAgent!;
     return {
-      assignment: { agentId: a.agentId, fullName: a.fullName, state: a.state, lga: a.lgaJurisdiction, ward: a.ward },
+      assignment: {
+        agentId: agent.agentId,
+        fullName: agent.fullName,
+        state: agent.state,
+        lga: agent.lgaJurisdiction,
+        ward: agent.ward,
+      },
       stats: { totalFarmers, pendingVerifications: pendingFarms, completedVisits, visitsThisWeek },
       attention: { overdueVerifications: staleFarms, farmersMissingId: missingId },
       verificationQueue: queue,
@@ -142,6 +172,19 @@ export class WardAgentService {
           include: {
             measurements: { orderBy: { createdAt: 'desc' }, take: 5 },
             visits: { orderBy: { visitedAt: 'desc' }, take: 5 },
+            mappedByAgent: {
+              select: {
+                id: true,
+                agentId: true,
+                fullName: true,
+                phoneNumber: true,
+                email: true,
+                ward: true,
+                lgaJurisdiction: true,
+                state: true,
+                mobileAccount: { select: { id: true, avatarUrl: true } },
+              },
+            },
           },
         },
       },
@@ -294,19 +337,76 @@ export class WardAgentService {
   async saveAgentMeasurement(account: AuthedMobileAccount, farmId: string, body: any) {
     const farm = await this.prisma.farm.findFirst({
       where: { id: farmId, farmer: this.lgaScope(account) },
+      include: { farmer: { select: { id: true, fullName: true, memberId: true, state: true, lga: true } } },
     });
     if (!farm) throw new NotFoundException('Farm not found in your LGA');
     if (farm.status === 'VERIFIED') {
       throw new BadRequestException('This farm boundary is already verified and cannot be overwritten.');
     }
-    const measurement = await saveMeasurement(this.prisma, farm.id, 'AGENT', account.id, body);
-    if (farm.latitude == null && body?.polygon?.[0]) {
-      const [lng, lat] = body.polygon[0];
-      await this.prisma.farm.update({
-        where: { id: farm.id },
-        data: { latitude: lat, longitude: lng },
+    const photos = Array.isArray(body?.photos)
+      ? body.photos.filter((p: unknown): p is string => typeof p === 'string' && p.trim().length > 0).slice(0, 10)
+      : [];
+    const measurement = await saveMeasurement(this.prisma, farm.id, 'AGENT', account.id, {
+      ...body,
+      wardAgentId: account.wardAgentId ?? undefined,
+      photos,
+    });
+    const firstPoint = body?.polygon?.[0];
+    await this.prisma.farm.update({
+      where: { id: farm.id },
+      data: {
+        status: 'UNDER_REVIEW',
+        submittedAt: farm.submittedAt ?? new Date(),
+        ...(farm.latitude == null && firstPoint ? { latitude: firstPoint[1], longitude: firstPoint[0] } : {}),
+      },
+    });
+
+    // Notify LGA Coordinators for this LGA via their chatbox with Approve/Reject review card
+    const targetState = (farm.state || farm.farmer.state || account.wardAgent?.state || '').trim();
+    const targetLga = (farm.lga || farm.farmer.lga || account.wardAgent?.lgaJurisdiction || '').trim();
+    if (targetState && targetLga) {
+      const coordinators = await this.prisma.lgaCoordinator.findMany({
+        where: {
+          state: ieq(targetState),
+          lgaJurisdiction: ieq(targetLga),
+          mobileAccount: { isNot: null },
+        },
+        include: { mobileAccount: { select: { id: true } } },
       });
+      const areaHa = +sqmToHa(measurement.areaSqm).toFixed(4);
+      const agentName = account.wardAgent?.fullName || account.fullName || 'Ward Agent';
+      const cardMeta = {
+        type: 'FARM_MAPPING_REVIEW',
+        farmId: farm.id,
+        measurementId: measurement.id,
+        farmerId: farm.farmer.id,
+        farmerName: farm.farmer.fullName,
+        farmerMemberId: farm.farmer.memberId,
+        farmName: farm.name,
+        commodity: farm.commodity,
+        areaHa,
+        areaSqm: measurement.areaSqm,
+        perimeterM: measurement.perimeterM,
+        pointCount: measurement.pointCount,
+        photos,
+        wardAgentId: account.wardAgentId,
+        wardAgentName: agentName,
+        wardAgentCode: account.wardAgent?.agentId ?? null,
+        status: 'UNDER_REVIEW',
+        latitude: farm.latitude ?? (firstPoint ? firstPoint[1] : null),
+        longitude: farm.longitude ?? (firstPoint ? firstPoint[0] : null),
+      };
+      const summaryBody = `Farm mapping submitted for ${farm.name} (${farm.farmer.fullName}) — ${areaHa} ha (${farm.commodity}). Please review and approve or reject.`;
+      for (const coord of coordinators) {
+        if (!coord.mobileAccount?.id || coord.mobileAccount.id === account.id) continue;
+        try {
+          await this.messaging.sendFarmReviewCardMessage(account, coord.mobileAccount.id, summaryBody, cardMeta, farm.id);
+        } catch {
+          // Non-blocking: farm measurement is already saved for admin & LGA queue
+        }
+      }
     }
+
     return measurement;
   }
 }
@@ -326,8 +426,8 @@ export class LgaCoordinatorService {
 
   private scope(account: AuthedMobileAccount) {
     const c = account.lgaCoordinator;
-    if (!c || c.status !== 'APPROVED') throw new ForbiddenException('No approved LGA assignment');
-    return { state: c.state.trim(), lga: c.lgaJurisdiction.trim() };
+    if (!c || !c.lgaJurisdiction) throw new ForbiddenException('No approved LGA assignment');
+    return { state: (c.state || '').trim(), lga: c.lgaJurisdiction.trim() };
   }
 
   private where(account: AuthedMobileAccount): Prisma.FarmerWhereInput {
@@ -336,6 +436,24 @@ export class LgaCoordinatorService {
   }
 
   async dashboard(account: AuthedMobileAccount) {
+    const c = account.lgaCoordinator;
+    if (!c || !c.lgaJurisdiction) {
+      return {
+        assignment: { state: c?.state ?? '', lga: c?.lgaJurisdiction ?? '', coordinatorId: c?.coordinatorId ?? '', fullName: c?.fullName ?? 'LGA Coordinator' },
+        stats: {
+          totalFarmers: 0,
+          activeWards: 0,
+          wardAgents: 0,
+          verifiedAreaHa: 0,
+          measuredAreaHa: 0,
+          pendingVerifications: 0,
+          completedVerifications: 0,
+          fieldVisits: 0,
+        },
+        registrationTrend: [],
+        topWards: [],
+      };
+    }
     const s = this.scope(account);
     const where = this.where(account);
     const [totalFarmers, wards, agents, area, pending, verified, visits, trend] = await Promise.all([
@@ -567,5 +685,111 @@ export class LgaCoordinatorService {
         },
       },
     };
+  }
+
+  async reviewFarm(
+    account: AuthedMobileAccount,
+    farmId: string,
+    body: { decision: 'VERIFIED' | 'REJECTED'; measurementId?: string; verifiedAreaHa?: number; note?: string },
+  ) {
+    if (body.decision !== 'VERIFIED' && body.decision !== 'REJECTED') {
+      throw new BadRequestException('Decision must be VERIFIED or REJECTED');
+    }
+    const farm = await this.prisma.farm.findFirst({
+      where: { id: farmId, farmer: this.where(account) },
+      include: {
+        farmer: { include: { mobileAccount: true } },
+        measurements: { where: { source: 'AGENT' }, orderBy: { createdAt: 'desc' }, take: 5 },
+      },
+    });
+    if (!farm) throw new NotFoundException('Farm not found in your LGA jurisdiction');
+
+    const targetMeasurement =
+      (body.measurementId ? farm.measurements.find((m) => m.id === body.measurementId) : null) ||
+      farm.measurements[0] ||
+      null;
+
+    const reviewerName = account.lgaCoordinator?.fullName || account.fullName || 'LGA Coordinator';
+    const verifiedAreaHa =
+      body.decision === 'VERIFIED'
+        ? body.verifiedAreaHa ??
+          (targetMeasurement ? +sqmToHa(targetMeasurement.areaSqm).toFixed(4) : farm.measuredAreaHa)
+        : farm.verifiedAreaHa;
+
+    if (body.decision === 'VERIFIED' && verifiedAreaHa == null) {
+      throw new BadRequestException('No measured area available to verify');
+    }
+
+    if (targetMeasurement) {
+      await this.prisma.farmMeasurement.update({
+        where: { id: targetMeasurement.id },
+        data: {
+          reviewStatus: body.decision === 'VERIFIED' ? 'APPROVED' : 'REJECTED',
+          reviewedByRole: 'LGA_COORDINATOR',
+          reviewedById: account.lgaCoordinator?.id ?? account.id,
+          reviewedByName: reviewerName,
+          reviewedAt: new Date(),
+          reviewNote: body.note ?? null,
+        },
+      });
+      if (body.decision === 'VERIFIED') {
+        await this.prisma.farmMeasurement.updateMany({
+          where: { farmId: farm.id, id: { not: targetMeasurement.id } },
+          data: { reviewStatus: 'SUPERSEDED' },
+        });
+      }
+    }
+
+    const updated = await this.prisma.farm.update({
+      where: { id: farm.id },
+      data: {
+        status: body.decision,
+        reviewNote: body.note ?? null,
+        verifiedAreaHa,
+        verifiedAt: body.decision === 'VERIFIED' ? new Date() : null,
+        verifiedBy: reviewerName,
+        ...(body.decision === 'VERIFIED' && targetMeasurement?.wardAgentId
+          ? { mappedByAgentId: targetMeasurement.wardAgentId }
+          : {}),
+        ...(body.decision === 'VERIFIED' && targetMeasurement?.photos
+          ? { photos: targetMeasurement.photos as Prisma.InputJsonValue }
+          : {}),
+      },
+      include: {
+        mappedByAgent: { select: { id: true, agentId: true, fullName: true } },
+      },
+    });
+
+    await this.messaging.updateFarmReviewCardStatus(
+      farm.id,
+      targetMeasurement?.id,
+      body.decision,
+      reviewerName,
+      body.note,
+    );
+
+    if (farm.farmer.mobileAccount?.id) {
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: farm.farmer.mobileAccount.id,
+          type: 'FARM_REVIEW',
+          title: body.decision === 'VERIFIED' ? 'Farm mapping approved' : 'Farm mapping needs attention',
+          body:
+            body.decision === 'VERIFIED'
+              ? `${farm.name} has been verified (${verifiedAreaHa} ha) by ${reviewerName}.`
+              : `${farm.name} mapping was rejected by ${reviewerName}.${body.note ? ` Note: ${body.note}` : ''}`,
+          data: { farmId: farm.id, status: body.decision },
+        },
+      });
+      this.messaging.emitNotificationToAccount(farm.farmer.mobileAccount.id, notif);
+      void this.push.notifyAccount(farm.farmer.mobileAccount.id, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        data: { type: 'FARM_REVIEW', farmId: farm.id },
+      });
+    }
+
+    return updated;
   }
 }

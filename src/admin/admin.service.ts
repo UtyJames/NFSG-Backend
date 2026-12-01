@@ -840,4 +840,313 @@ export class AdminService {
       message: `Successfully uploaded ${insertedCount.toLocaleString()} farmer records.`,
     };
   }
+
+  // ------- Farm Mapping & Verification Approvals ---------------------------
+
+  async listFarms(params: { status?: string; search?: string; state?: string; lga?: string }) {
+    const where: any = {};
+    if (params.status && params.status !== 'ALL') {
+      where.status = params.status;
+    } else if (!params.status) {
+      where.status = { in: ['UNDER_REVIEW', 'SUBMITTED', 'VERIFIED', 'REJECTED'] };
+    }
+    if (params.state) where.state = { equals: params.state, mode: 'insensitive' };
+    if (params.lga) where.lga = { equals: params.lga, mode: 'insensitive' };
+    if (params.search?.trim()) {
+      const s = params.search.trim();
+      where.OR = [
+        { name: { contains: s, mode: 'insensitive' } },
+        { commodity: { contains: s, mode: 'insensitive' } },
+        { farmer: { fullName: { contains: s, mode: 'insensitive' } } },
+        { farmer: { memberId: { contains: s, mode: 'insensitive' } } },
+        { mappedByAgent: { fullName: { contains: s, mode: 'insensitive' } } },
+      ];
+    }
+
+    const farms = await this.prisma.farm.findMany({
+      where,
+      orderBy: [{ submittedAt: 'desc' }, { updatedAt: 'desc' }],
+      take: 150,
+      include: {
+        farmer: {
+          select: {
+            id: true,
+            memberId: true,
+            fullName: true,
+            phoneNumber: true,
+            state: true,
+            lga: true,
+            ward: true,
+            farmSize: true,
+            nin: true,
+            mobileAccount: { select: { bvnLast4: true, ninStatus: true, bvnStatus: true } },
+          },
+        },
+        mappedByAgent: {
+          select: {
+            id: true,
+            agentId: true,
+            fullName: true,
+            phoneNumber: true,
+            email: true,
+            ward: true,
+            lgaJurisdiction: true,
+            state: true,
+          },
+        },
+        measurements: {
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+        },
+      },
+    });
+
+    // Attach ward agent info from the latest AGENT measurement when mappedByAgent isn't set yet
+    const agentIds = Array.from(
+      new Set(
+        farms
+          .flatMap((f) => f.measurements.map((m) => m.wardAgentId))
+          .filter((id): id is string => !!id),
+      ),
+    );
+    const agents = agentIds.length
+      ? await this.prisma.wardAgent.findMany({
+          where: { id: { in: agentIds } },
+          select: {
+            id: true,
+            agentId: true,
+            fullName: true,
+            phoneNumber: true,
+            email: true,
+            ward: true,
+            lgaJurisdiction: true,
+            state: true,
+          },
+        })
+      : [];
+    const agentMap = new Map(agents.map((a) => [a.id, a]));
+
+    return farms.map((f) => {
+      const latestAgentMeas = f.measurements.find((m) => m.source === 'AGENT');
+      const latestFarmerMeas = f.measurements.find((m) => m.source === 'FARMER');
+      const agent =
+        f.mappedByAgent ||
+        (latestAgentMeas?.wardAgentId ? agentMap.get(latestAgentMeas.wardAgentId) ?? null : null);
+      const { nin, mobileAccount, ...farmerSafe } = f.farmer;
+      return {
+        ...f,
+        farmer: {
+          ...farmerSafe,
+          ninMasked: nin ? `${'*'.repeat(Math.max(4, nin.length - 4))}${nin.slice(-4)}` : null,
+          bvnMasked: mobileAccount?.bvnLast4 ? `*******${mobileAccount.bvnLast4}` : null,
+          ninStatus: mobileAccount?.ninStatus ?? null,
+          bvnStatus: mobileAccount?.bvnStatus ?? null,
+        },
+        agent,
+        latestAgentMeasurement: latestAgentMeas ?? null,
+        latestFarmerMeasurement: latestFarmerMeas ?? null,
+      };
+    });
+  }
+
+  async getFarmDetail(id: string) {
+    const farm = await this.prisma.farm.findUnique({
+      where: { id },
+      include: {
+        farmer: {
+          select: {
+            id: true,
+            memberId: true,
+            fullName: true,
+            phoneNumber: true,
+            email: true,
+            state: true,
+            lga: true,
+            ward: true,
+            farmSize: true,
+            nin: true,
+            mobileAccount: { select: { bvnLast4: true, ninStatus: true, bvnStatus: true } },
+          },
+        },
+        mappedByAgent: {
+          select: {
+            id: true,
+            agentId: true,
+            fullName: true,
+            phoneNumber: true,
+            email: true,
+            ward: true,
+            lgaJurisdiction: true,
+            state: true,
+          },
+        },
+        measurements: { orderBy: { createdAt: 'desc' } },
+        visits: { orderBy: { visitedAt: 'desc' }, include: { measurement: true } },
+      },
+    });
+    if (!farm) throw new NotFoundException('Farm not found');
+
+    const latestAgentMeas = farm.measurements.find((m) => m.source === 'AGENT');
+    const latestFarmerMeas = farm.measurements.find((m) => m.source === 'FARMER');
+    let agent = farm.mappedByAgent;
+    if (!agent && latestAgentMeas?.wardAgentId) {
+      agent = await this.prisma.wardAgent.findUnique({
+        where: { id: latestAgentMeas.wardAgentId },
+        select: {
+          id: true,
+          agentId: true,
+          fullName: true,
+          phoneNumber: true,
+          email: true,
+          ward: true,
+          lgaJurisdiction: true,
+          state: true,
+        },
+      });
+    }
+    const { nin, mobileAccount, ...farmerSafe } = farm.farmer;
+    return {
+      ...farm,
+      farmer: {
+        ...farmerSafe,
+        ninMasked: nin ? `${'*'.repeat(Math.max(4, nin.length - 4))}${nin.slice(-4)}` : null,
+        bvnMasked: mobileAccount?.bvnLast4 ? `*******${mobileAccount.bvnLast4}` : null,
+        ninStatus: mobileAccount?.ninStatus ?? null,
+        bvnStatus: mobileAccount?.bvnStatus ?? null,
+      },
+      agent,
+      latestAgentMeasurement: latestAgentMeas ?? null,
+      latestFarmerMeasurement: latestFarmerMeas ?? null,
+    };
+  }
+
+  async reviewFarm(
+    id: string,
+    body: {
+      decision: 'VERIFIED' | 'REJECTED' | 'UNDER_REVIEW';
+      verifiedAreaHa?: number;
+      note?: string;
+      measurementId?: string;
+      approvedSource?: 'FARMER' | 'AGENT';
+    },
+    reviewerName = 'NFSG Admin',
+  ) {
+    const farm = await this.prisma.farm.findUnique({
+      where: { id },
+      include: {
+        farmer: { include: { mobileAccount: true } },
+        measurements: { orderBy: { createdAt: 'desc' }, take: 10 },
+      },
+    });
+    if (!farm) throw new NotFoundException('Farm not found');
+
+    const agentMeas = farm.measurements.find((m) => m.source === 'AGENT') ?? null;
+    const farmerMeas = farm.measurements.find((m) => m.source === 'FARMER') ?? null;
+    const targetMeas =
+      (body.measurementId ? farm.measurements.find((m) => m.id === body.measurementId) : null) ||
+      (body.approvedSource === 'FARMER'
+        ? farmerMeas
+        : body.approvedSource === 'AGENT'
+          ? agentMeas
+          : agentMeas || farmerMeas) ||
+      null;
+
+    const computedHa = targetMeas ? +(targetMeas.areaSqm / 10000).toFixed(4) : null;
+    const verifiedAreaHa =
+      body.decision === 'VERIFIED'
+        ? body.verifiedAreaHa ?? computedHa ?? farm.measuredAreaHa
+        : farm.verifiedAreaHa;
+
+    if (body.decision === 'VERIFIED' && verifiedAreaHa == null) {
+      throw new BadRequestException('Provide the verified area');
+    }
+
+    if (targetMeas && (body.decision === 'VERIFIED' || body.decision === 'REJECTED')) {
+      await this.prisma.farmMeasurement.update({
+        where: { id: targetMeas.id },
+        data: {
+          reviewStatus: body.decision === 'VERIFIED' ? 'APPROVED' : 'REJECTED',
+          reviewedByRole: 'ADMIN',
+          reviewedByName: reviewerName,
+          reviewedAt: new Date(),
+          reviewNote: body.note ?? null,
+        },
+      });
+      // When approving one source (e.g. Farmer OR Ward Agent), supersede older pending records so the approved one stays authoritative.
+      if (body.decision === 'VERIFIED') {
+        await this.prisma.farmMeasurement.updateMany({
+          where: { farmId: id, id: { not: targetMeas.id } },
+          data: { reviewStatus: 'SUPERSEDED' },
+        });
+      }
+    }
+
+    const updated = await this.prisma.farm.update({
+      where: { id },
+      data: {
+        status: body.decision,
+        reviewNote: body.note ?? null,
+        verifiedAreaHa,
+        verifiedAt: body.decision === 'VERIFIED' ? new Date() : null,
+        verifiedBy: reviewerName,
+        ...(body.decision === 'VERIFIED' && targetMeas?.source === 'AGENT' && targetMeas.wardAgentId
+          ? { mappedByAgentId: targetMeas.wardAgentId }
+          : body.decision === 'VERIFIED' && targetMeas?.source === 'FARMER'
+            ? { mappedByAgentId: null, ...(computedHa != null ? { measuredAreaHa: computedHa } : {}) }
+            : {}),
+        ...(body.decision === 'VERIFIED' && targetMeas?.photos
+          ? { photos: targetMeas.photos as any }
+          : {}),
+      },
+    });
+
+    if (body.decision === 'VERIFIED' || body.decision === 'REJECTED') {
+      const candidates = await this.prisma.message.findMany({
+        where: { metadata: { path: ['type'], equals: 'FARM_MAPPING_REVIEW' } },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      });
+      for (const msg of candidates) {
+        const meta = (msg.metadata as Record<string, any>) || {};
+        if ((targetMeas && meta.measurementId === targetMeas.id) || meta.farmId === id) {
+          await this.prisma.message.update({
+            where: { id: msg.id },
+            data: {
+              metadata: {
+                ...meta,
+                status: body.decision,
+                reviewedByName: reviewerName,
+                reviewedAt: new Date().toISOString(),
+                ...(body.note ? { reviewNote: body.note } : {}),
+              },
+            },
+          });
+        }
+      }
+    }
+
+    if (farm.farmer.mobileAccount?.id) {
+      await this.prisma.mobileNotification.create({
+        data: {
+          accountId: farm.farmer.mobileAccount.id,
+          type: 'FARM_REVIEW',
+          title:
+            body.decision === 'VERIFIED'
+              ? 'Farm verified'
+              : body.decision === 'REJECTED'
+                ? 'Farm needs attention'
+                : 'Farm under review',
+          body:
+            body.decision === 'VERIFIED'
+              ? `${farm.name} has been verified (${verifiedAreaHa} ha) by NFSG.`
+              : body.decision === 'REJECTED'
+                ? `${farm.name} could not be verified.${body.note ? ' ' + body.note : ''}`
+                : `${farm.name} is being reviewed by NFSG.`,
+          data: { farmId: id },
+        },
+      });
+    }
+
+    return updated;
+  }
 }

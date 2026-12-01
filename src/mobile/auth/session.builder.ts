@@ -76,6 +76,7 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
       ninStatus: account.ninStatus,
       bvnStatus: account.bvnStatus,
       bvnLast4: account.bvnLast4,
+      bvnMasked: account.bvnLast4 ? `*******${account.bvnLast4}` : null,
       dashboardPrefs: (account.dashboardPrefs as Record<string, boolean | number>) ?? {},
       createdAt: account.createdAt,
     },
@@ -355,22 +356,22 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
       withLocation: farms.filter((x) => x.latitude != null).length,
     };
     missing = FARMER_REQUIRED_FIELDS.filter(([k]) => !(f as any)[k]).map(([, label]) => label);
-    if (!f.nin && !f.vin) missing.push('NIN');
-    if (farms.length === 0) missing.push('Farm location');
+    const hasNinUploaded = !!(f.nin || f.vin);
+    const hasBvnUploaded = !!(account.bvnHash || account.bvnLast4);
+    const hasPhotoUploaded = !!account.avatarUrl;
+    if (!hasNinUploaded) missing.push('NIN');
+    if (!hasBvnUploaded) missing.push('BVN');
+    if (!hasPhotoUploaded) missing.push('Profile photo');
 
     if (missing.length) stage = 'REGISTRATION_INCOMPLETE';
-    else if (account.ninStatus !== 'VERIFIED') stage = 'IDENTITY_PENDING';
+    else if (account.ninStatus !== 'VERIFIED' && account.bvnStatus !== 'VERIFIED') stage = 'IDENTITY_PENDING';
     else if (farmStats.verified === 0) stage = 'FARM_VERIFICATION_PENDING';
     else stage = 'FULLY_VERIFIED';
   }
 
-  const totalChecks = FARMER_REQUIRED_FIELDS.length + 4;
-  const done = f
-    ? totalChecks -
-      missing.length -
-      (account.ninStatus === 'VERIFIED' ? 0 : 1) -
-      (farmStats.verified > 0 ? 0 : 1)
-    : 0;
+  // 100% completion when all 8 required details + NIN + BVN + profile image are uploaded
+  const totalChecks = FARMER_REQUIRED_FIELDS.length + 3;
+  const done = f ? totalChecks - missing.length : 0;
 
   return {
     ...base,
@@ -388,6 +389,7 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
       farmSize: f.farmSize,
       hasNin: !!f.nin,
       ninLast4: f.nin ? f.nin.slice(-4) : null,
+      ninMasked: f.nin ? `${'*'.repeat(Math.max(4, f.nin.length - 4))}${f.nin.slice(-4)}` : null,
       hasVin: !!f.vin,
       farmersAssociation: f.farmersAssociation,
       groupLeaderName: f.groupLeaderName,

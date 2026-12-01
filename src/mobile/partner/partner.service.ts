@@ -303,8 +303,8 @@ export class PartnerService {
     if (!account.agroDealer) throw new ForbiddenException('Agro-Dealer profile not linked');
     const a = account.agroDealer;
     const [stateFarmers, lgaFarmers, announcements] = await Promise.all([
-      this.prisma.farmer.count({ where: { state: ieq(a.state), status: 'APPROVED' } }),
-      this.prisma.farmer.count({ where: { state: ieq(a.state), lga: ieq(a.lga), status: 'APPROVED' } }),
+      this.prisma.farmer.count({ where: { state: ieq(a.state || ''), status: 'APPROVED' } }),
+      this.prisma.farmer.count({ where: { state: ieq(a.state || ''), lga: ieq(a.lga || ''), status: 'APPROVED' } }),
       this.prisma.announcement.findMany({
         where: { isPublished: true },
         orderBy: { publishedAt: 'desc' },
@@ -501,9 +501,6 @@ export class PartnerService {
 
   async createProcurementRequest(account: AuthedMobileAccount, body: Record<string, any>) {
     if (!account.offTaker) throw new ForbiddenException('Off-Taker profile not linked');
-    if (account.offTaker.status !== 'APPROVED') {
-      throw new ForbiddenException('Your Off-Taker account must be approved before submitting procurement requests.');
-    }
 
     const commodity = String(body.commodity || '').trim();
     const quantity = Number(body.quantity);

@@ -74,7 +74,7 @@ export class MobilePartnerController {
     if (account.role === 'DISTRIBUTOR' && account.distributor) {
       const d = account.distributor;
       const stateFarmers = await this.prisma.farmer.count({
-        where: { state: ieq(d.state), status: 'APPROVED' },
+        where: { state: ieq(d.state || ''), status: 'APPROVED' },
       });
       return {
         category: 'DISTRIBUTOR',

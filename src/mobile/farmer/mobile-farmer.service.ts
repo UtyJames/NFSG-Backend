@@ -138,6 +138,19 @@ export class MobileFarmerService {
 
   private farmInclude = {
     measurements: { orderBy: { createdAt: 'desc' as const }, take: 5 },
+    mappedByAgent: {
+      select: {
+        id: true,
+        agentId: true,
+        fullName: true,
+        phoneNumber: true,
+        email: true,
+        ward: true,
+        lgaJurisdiction: true,
+        state: true,
+        mobileAccount: { select: { id: true, avatarUrl: true } },
+      },
+    },
     visits: {
       orderBy: { visitedAt: 'desc' as const },
       take: 5,
@@ -145,20 +158,56 @@ export class MobileFarmerService {
     },
   };
 
+  private formatFarmerFarm<T extends { status: string; measurements?: any[] }>(farm: T): T {
+    if (!farm.measurements) return farm;
+    // Once verified, show the approved measurement(s) (whether Farmer or Ward Agent).
+    // Before verification, show the farmer's own drafted/submitted measurement(s) on their profile,
+    // keeping unapproved Ward Agent checks hidden until approved.
+    if (farm.status === 'VERIFIED') {
+      const approved = farm.measurements.filter((m) => m.reviewStatus === 'APPROVED');
+      return {
+        ...farm,
+        measurements: approved.length > 0 ? approved : farm.measurements.filter((m) => m.source === 'FARMER'),
+      };
+    }
+    return {
+      ...farm,
+      measurements: farm.measurements.filter(
+        (m) => m.source !== 'AGENT' || m.reviewStatus === 'APPROVED',
+      ),
+    };
+  }
+
   async listFarms(account: AuthedMobileAccount) {
     const f = this.requireFarmer(account);
-    return this.prisma.farm.findMany({
+    const farms = await this.prisma.farm.findMany({
       where: { farmerId: f.id },
       orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-      include: { measurements: { orderBy: { createdAt: 'desc' }, take: 1 } },
+      include: {
+        measurements: { orderBy: { createdAt: 'desc' }, take: 5 },
+        mappedByAgent: {
+          select: {
+            id: true,
+            agentId: true,
+            fullName: true,
+            phoneNumber: true,
+            email: true,
+            ward: true,
+            lgaJurisdiction: true,
+            state: true,
+            mobileAccount: { select: { id: true, avatarUrl: true } },
+          },
+        },
+      },
     });
+    return farms.map((farm) => this.formatFarmerFarm(farm));
   }
 
   private async ownFarm(account: AuthedMobileAccount, id: string) {
     const f = this.requireFarmer(account);
     const farm = await this.prisma.farm.findFirst({ where: { id, farmerId: f.id }, include: this.farmInclude });
     if (!farm) throw new NotFoundException('Farm not found');
-    return farm;
+    return this.formatFarmerFarm(farm);
   }
 
   getFarm(account: AuthedMobileAccount, id: string) {
@@ -217,12 +266,15 @@ export class MobileFarmerService {
         measuredAreaHa: sqmToHa(m.areaSqm),
         latitude: farm.latitude ?? polygonMetrics(dto.polygon as any).centroid.latitude,
         longitude: farm.longitude ?? polygonMetrics(dto.polygon as any).centroid.longitude,
+        status: 'SUBMITTED',
+        submittedAt: new Date(),
+        reviewNote: null,
       },
       include: this.farmInclude,
     });
     return {
       measurement: m,
-      farm: updated,
+      farm: this.formatFarmerFarm(updated),
       metrics: {
         areaSqm: m.areaSqm,
         areaHa: sqmToHa(m.areaSqm),
@@ -253,7 +305,7 @@ export async function saveMeasurement(
   farmId: string,
   source: MeasurementSource,
   accountId: string,
-  dto: MeasurementDto,
+  dto: MeasurementDto & { wardAgentId?: string; photos?: string[] },
 ) {
   if (!isValidPolygon(dto.polygon)) throw new BadRequestException('Boundary must contain at least 3 valid points');
   const { cleaned } = deduplicateVertices(dto.polygon, 0.5);
@@ -289,6 +341,9 @@ export async function saveMeasurement(
       startedAt: dto.startedAt ? new Date(dto.startedAt) : undefined,
       completedAt: dto.completedAt ? new Date(dto.completedAt) : undefined,
       clientId: dto.clientId,
+      wardAgentId: dto.wardAgentId ?? null,
+      photos: Array.isArray(dto.photos) && dto.photos.length ? dto.photos : undefined,
+      reviewStatus: 'PENDING',
     },
   });
 }

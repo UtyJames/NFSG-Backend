@@ -118,28 +118,32 @@ export class MessagingService implements OnModuleDestroy {
 
   private async broadcastPresence(accountId: string, online: boolean) {
     if (!this.broadcaster) return;
-    const acc = await this.prisma.mobileAccount.findUnique({
-      where: { id: accountId },
-      select: { dashboardPrefs: true },
-    });
-    const prefs = (acc?.dashboardPrefs as Record<string, any> | null) || {};
-    const visibleOnline = prefs.showOnlineStatus === false ? false : online;
+    try {
+      const acc = await this.prisma.mobileAccount.findUnique({
+        where: { id: accountId },
+        select: { dashboardPrefs: true },
+      });
+      const prefs = (acc?.dashboardPrefs as Record<string, any> | null) || {};
+      const visibleOnline = prefs.showOnlineStatus === false ? false : online;
 
-    const myConvos = await this.prisma.conversationParticipant.findMany({
-      where: { accountId },
-      select: { conversationId: true },
-    });
-    if (!myConvos.length) return;
-    const peerParts = await this.prisma.conversationParticipant.findMany({
-      where: {
-        conversationId: { in: myConvos.map((c) => c.conversationId) },
-        accountId: { not: accountId },
-      },
-      select: { accountId: true },
-      distinct: ['accountId'],
-    });
-    for (const p of peerParts) {
-      this.broadcaster.emitToAccount(p.accountId, 'presence:update', { accountId, online: visibleOnline });
+      const myConvos = await this.prisma.conversationParticipant.findMany({
+        where: { accountId },
+        select: { conversationId: true },
+      });
+      if (!myConvos.length) return;
+      const peerParts = await this.prisma.conversationParticipant.findMany({
+        where: {
+          conversationId: { in: myConvos.map((c) => c.conversationId) },
+          accountId: { not: accountId },
+        },
+        select: { accountId: true },
+        distinct: ['accountId'],
+      });
+      for (const p of peerParts) {
+        this.broadcaster.emitToAccount(p.accountId, 'presence:update', { accountId, online: visibleOnline });
+      }
+    } catch {
+      // Transient NeonDB pooler disconnect on WebSocket lifecycle must not crash the API server
     }
   }
 
@@ -613,6 +617,131 @@ export class MessagingService implements OnModuleDestroy {
     }
 
     return { message: this.serializeMessage(created, account.id), deduplicated: false };
+  }
+
+  /** Sends a structured farm-mapping review card from a Ward Agent to an LGA Coordinator's chatbox. */
+  async sendFarmReviewCardMessage(
+    senderAccount: AuthedMobileAccount,
+    targetAccountId: string,
+    body: string,
+    metadata: Record<string, any>,
+    farmId?: string,
+  ) {
+    const directKey = [senderAccount.id, targetAccountId].sort().join(':');
+    let conversation = await this.prisma.conversation.findUnique({
+      where: { directKey },
+      include: { participants: true },
+    });
+    if (!conversation) {
+      conversation = await this.prisma.conversation.create({
+        data: {
+          type: 'AGENT_COORDINATOR',
+          directKey,
+          farmId: farmId ?? null,
+          createdById: senderAccount.id,
+          participants: {
+            create: [
+              { accountId: senderAccount.id, role: senderAccount.role },
+              { accountId: targetAccountId, role: 'LGA_COORDINATOR' },
+            ],
+          },
+        },
+        include: { participants: true },
+      });
+    }
+
+    const preview = body.slice(0, 120);
+    const peerOnline = this.isOnline(targetAccountId);
+    const now = new Date();
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const msg = await tx.message.create({
+        data: {
+          conversationId: conversation!.id,
+          senderAccountId: senderAccount.id,
+          kind: 'TEXT',
+          body,
+          metadata: metadata as Prisma.InputJsonValue,
+          status: peerOnline ? 'DELIVERED' : 'SENT',
+          deliveredAt: peerOnline ? now : null,
+        },
+        include: { attachment: true },
+      });
+      await tx.conversation.update({
+        where: { id: conversation!.id },
+        data: {
+          lastMessageAt: msg.createdAt,
+          lastMessagePreview: preview,
+          lastMessageKind: 'TEXT',
+          lastMessageSenderId: senderAccount.id,
+        },
+      });
+      await tx.conversationParticipant.updateMany({
+        where: { conversationId: conversation!.id, accountId: senderAccount.id },
+        data: { lastReadAt: msg.createdAt, lastDeliveredAt: msg.createdAt },
+      });
+      return msg;
+    });
+
+    for (const participant of conversation.participants) {
+      this.broadcaster?.emitToAccount(
+        participant.accountId,
+        'message:new',
+        this.serializeMessage(created, participant.accountId),
+      );
+    }
+
+    const senderSummary = this.permissions.formatParticipantSummary(senderAccount, true);
+    void this.push.notifyAccount(targetAccountId, {
+      title: `${senderSummary.displayName} — Farm Mapping`,
+      body: preview,
+      channelId: 'nfsg_messages',
+      data: {
+        type: 'CHAT_MESSAGE',
+        conversationId: conversation.id,
+        messageId: created.id,
+        deepLink: `nfsg://chat/${conversation.id}`,
+      },
+    });
+
+    return { conversationId: conversation.id, message: this.serializeMessage(created, senderAccount.id) };
+  }
+
+  /** Updates any FARM_MAPPING_REVIEW chat cards when an LGA Coordinator or Admin approves/rejects. */
+  async updateFarmReviewCardStatus(
+    farmId: string,
+    measurementId: string | null | undefined,
+    status: 'VERIFIED' | 'REJECTED',
+    reviewedByName: string,
+    reviewNote?: string | null,
+  ) {
+    const candidates = await this.prisma.message.findMany({
+      where: {
+        metadata: {
+          path: ['type'],
+          equals: 'FARM_MAPPING_REVIEW',
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    for (const msg of candidates) {
+      const meta = (msg.metadata as Record<string, any>) || {};
+      const matches = (measurementId && meta.measurementId === measurementId) || meta.farmId === farmId;
+      if (!matches) continue;
+      await this.prisma.message.update({
+        where: { id: msg.id },
+        data: {
+          metadata: {
+            ...meta,
+            status,
+            reviewedByName,
+            reviewedAt: new Date().toISOString(),
+            ...(reviewNote ? { reviewNote } : {}),
+          } as Prisma.InputJsonValue,
+        },
+      });
+    }
   }
 
   async markDelivered(account: AuthedMobileAccount, conversationId: string, ip?: string) {

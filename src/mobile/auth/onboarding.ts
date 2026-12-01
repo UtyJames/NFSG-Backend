@@ -95,7 +95,7 @@ export function evaluateOnboarding(account: AuthedMobileAccount): OnboardingStat
       item('appointmentSlipRef', 'Appointment slip reference', a.appointmentSlipRef),
       item('state', 'State', a.state),
       item('lgaJurisdiction', 'LGA jurisdiction', a.lgaJurisdiction),
-      item('ward', 'Ward assignment', a.ward),
+      item('ward', 'Ward assignment', a.ward || a.lgaJurisdiction),
       item('recommendedBy', 'Recommended by', a.recommendedBy),
       contact(account, a.phoneNumber),
       profilePicture(account),

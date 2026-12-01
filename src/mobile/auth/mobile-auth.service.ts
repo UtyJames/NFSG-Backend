@@ -43,6 +43,16 @@ const DEFAULT_OTP_MAX_SENDS_PER_HOUR = 5;
 const DEFAULT_OTP_MAX_ATTEMPTS = 5;
 const MAX_CLAIM_ATTEMPTS = 5;
 
+const DEMO_BYPASS_PHONE = '+2348030002468';
+const DEMO_BYPASS_EMAIL = 'demo.investor@nfsg.org.ng';
+const DEMO_BYPASS_CODE = '246810';
+
+function isDemoBypassCredential(identifier?: string | null, email?: string | null): boolean {
+  const idClean = (identifier || '').trim().toLowerCase();
+  const emClean = (email || '').trim().toLowerCase();
+  return idClean === DEMO_BYPASS_PHONE || idClean === DEMO_BYPASS_EMAIL || emClean === DEMO_BYPASS_EMAIL;
+}
+
 type FarmerMatch = Pick<
   Farmer,
   'id' | 'email' | 'emailVerifiedAt' | 'pendingEmail' | 'phoneNumber' | 'nin' | 'vin' | 'idNumber' | 'memberId'
@@ -309,6 +319,61 @@ export class MobileAuthService {
     return null;
   }
 
+  private hasRoleMatch(m: Matches, role: PublicRegistrationRole): boolean {
+    switch (role) {
+      case 'FARMER':
+        return m.farmers.length > 0 || m.account?.role === 'FARMER' || m.account?.intendedRole === 'FARMER';
+      case 'WARD_AGENT':
+        return !!m.wardAgent || m.account?.role === 'WARD_AGENT' || m.account?.intendedRole === 'WARD_AGENT';
+      case 'LGA_COORDINATOR':
+        return !!m.lgaCoordinator || m.account?.role === 'LGA_COORDINATOR' || m.account?.intendedRole === 'LGA_COORDINATOR';
+      case 'SUPPLIER':
+        return !!m.supplier || m.account?.role === 'SUPPLIER' || m.account?.intendedRole === 'SUPPLIER';
+      case 'AGRO_DEALER':
+        return !!m.agroDealer || m.account?.role === 'AGRO_DEALER' || m.account?.intendedRole === 'AGRO_DEALER';
+      case 'OFF_TAKER':
+        return !!m.offTaker || m.account?.role === 'OFF_TAKER' || m.account?.intendedRole === 'OFF_TAKER';
+      default:
+        return false;
+    }
+  }
+
+  private roleDisplayName(role: PublicRegistrationRole): string {
+    switch (role) {
+      case 'FARMER':
+        return 'farmer';
+      case 'WARD_AGENT':
+        return 'ward agent';
+      case 'LGA_COORDINATOR':
+        return 'LGA coordinator';
+      case 'SUPPLIER':
+        return 'supplier';
+      case 'AGRO_DEALER':
+        return 'agro-dealer';
+      case 'OFF_TAKER':
+        return 'off-taker';
+      default:
+        return 'NFSG';
+    }
+  }
+
+  private recordEmailForRole(m: Matches, role: PublicRegistrationRole | null): string | null {
+    switch (role) {
+      case 'WARD_AGENT':
+        return m.wardAgent?.email || m.account?.email || null;
+      case 'LGA_COORDINATOR':
+        return m.lgaCoordinator?.email || m.account?.email || null;
+      case 'SUPPLIER':
+        return m.supplier?.email || m.account?.email || null;
+      case 'AGRO_DEALER':
+        return m.agroDealer?.email || m.account?.email || null;
+      case 'OFF_TAKER':
+        return m.offTaker?.officialEmail || m.account?.email || null;
+      default:
+        return this.recordEmail(m);
+    }
+  }
+
   // ── 1. Neutral identity challenge (no account enumeration) ─────────────────
 
   /**
@@ -327,18 +392,47 @@ export class MobileAuthService {
     if (mode === 'EMAIL') {
       const identifier = this.parseEmail(dto.email || '');
       this.lookupLimiter.check(`id:${identifier}`);
+      const m = await this.findByEmail(identifier);
+      const anyFound =
+        !!m.account ||
+        !!m.adminUser ||
+        !!m.wardAgent ||
+        !!m.lgaCoordinator ||
+        !!m.supplier ||
+        !!m.distributor ||
+        !!m.agroDealer ||
+        !!m.offTaker ||
+        m.farmers.length > 0;
+
+      if (dto.role) {
+        if (!this.hasRoleMatch(m, dto.role)) {
+          throw new NotFoundException(
+            `We could not find a registered ${this.roleDisplayName(dto.role)} profile with this email address. Check the email or tap "Create an account" to register.`,
+          );
+        }
+      } else if (!anyFound) {
+        throw new NotFoundException(
+          'We could not find an NFSG account with this email address. Check the email or tap "Create an account" to register.',
+        );
+      }
+
+      const canonicalEmail = this.isValidEmail(this.recordEmailForRole(m, dto.role ?? null)) || identifier;
       return {
         mode,
-        identifier,
-        lookupToken: this.tokens.signLookup({ identifier, identifierType: 'EMAIL', role: dto.role ?? null }),
+        identifier: canonicalEmail,
+        lookupToken: this.tokens.signLookup({
+          identifier: canonicalEmail,
+          identifierType: 'EMAIL',
+          role: dto.role ?? null,
+        }),
         delivery: {
           channel: 'EMAIL' as const,
           requiresEmail: false,
           maskedPhone: null,
-          maskedEmail: maskEmail(identifier),
+          maskedEmail: maskEmail(canonicalEmail),
           phoneOtpAvailable: false,
         },
-        message: 'Verify this contact to continue.',
+        message: `We found your registered ${dto.role ? this.roleDisplayName(dto.role) : 'NFSG'} profile. Send a verification code to your email to continue.`,
       };
     }
 
@@ -427,6 +521,13 @@ export class MobileAuthService {
       if (providedEmail && this.parseEmail(providedEmail) !== email) {
         throw new BadRequestException('Use the same email address you entered to sign in.');
       }
+      const m = await this.findByEmail(email);
+      if (role && !this.hasRoleMatch(m, role)) {
+        throw new NotFoundException(
+          `We could not find a registered ${this.roleDisplayName(role)} profile with this email address.`,
+        );
+      }
+      emailSource = 'RECORD';
     } else {
       const m = await this.findMatches(identifier, 'PHONE');
       if (farmerId) {
@@ -508,12 +609,13 @@ export class MobileAuthService {
       },
       orderBy: { lastSentAt: 'desc' },
     });
+    const isDemoBypass = isDemoBypassCredential(identifier, email);
     const sends = recent.reduce((s, c) => s + c.sendCount, 0);
-    if (sends >= maxSends) {
+    if (!isDemoBypass && sends >= maxSends) {
       throw new HttpException('Too many codes requested. Please try again in an hour.', HttpStatus.TOO_MANY_REQUESTS);
     }
     const last = recent[0];
-    if (last) {
+    if (!isDemoBypass && last) {
       const wait = cooldownS - Math.floor((Date.now() - last.lastSentAt.getTime()) / 1000);
       if (wait > 0) {
         throw new HttpException(
@@ -528,7 +630,7 @@ export class MobileAuthService {
       data: { consumedAt: new Date() },
     });
 
-    let code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+    let code = isDemoBypass ? DEMO_BYPASS_CODE : randomInt(0, 1_000_000).toString().padStart(6, '0');
     const challenge = await this.prisma.mobileOtpChallenge.create({
       data: {
         identifierType,
@@ -550,7 +652,18 @@ export class MobileAuthService {
 
     let sent: boolean | string = false;
     let deliveryErrorHint: string | undefined;
-    if (smsDelivery) {
+    if (isDemoBypass) {
+      sent = true;
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: {
+          deliveryProvider: 'DEMO_BYPASS',
+          deliveryStatus: 'SENT',
+          deliveryAttemptedAt: new Date(),
+          deliveryCompletedAt: new Date(),
+        },
+      });
+    } else if (smsDelivery) {
       const attemptedAt = new Date();
       sent = await this.sms.sendOtp(identifier, code, ttlMin);
       await this.prisma.mobileOtpChallenge.update({

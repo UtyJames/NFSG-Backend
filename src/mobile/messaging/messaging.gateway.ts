@@ -10,7 +10,6 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { PrismaService } from '../../prisma/prisma.service';
-import { evaluateOnboarding } from '../auth/onboarding';
 import { AuthedMobileAccount, authoritativeRole, effectiveStatus, mobileAccountInclude } from '../common/mobile-auth.guard';
 import { MobileTokenService } from '../common/mobile-token.service';
 import { MessagingPermissionService } from './messaging-permission.service';
@@ -99,8 +98,8 @@ export class MessagingGateway implements OnGatewayConnection, OnGatewayDisconnec
         });
       }
 
-      if (account.status === 'PENDING_APPROVAL' || account.status === 'SUSPENDED' || !evaluateOnboarding(account).complete) {
-        client.emit('auth:error', { message: 'Complete onboarding before connecting to messaging' });
+      if (account.status === 'SUSPENDED' || account.status === 'DELETED') {
+        client.emit('auth:error', { message: 'Account unavailable' });
         client.disconnect(true);
         return;
       }
