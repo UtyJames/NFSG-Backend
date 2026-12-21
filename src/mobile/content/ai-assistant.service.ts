@@ -277,11 +277,12 @@ export class AiAssistantService {
     };
 
     if (!cfg.apiKey) {
+      this.logger.error('NVIDIA_API_KEY is missing in environment variables.');
       return {
-        answer: this.deterministicFallback(cleanQ, langCode, commodity || account.farmer?.commodity),
-        provider: 'nfsg-offline-agronomy',
-        model: 'offline-guide',
-        isAiGenerated: true,
+        answer: 'AI Farm Helper is not connected yet. The server administrator needs to configure the NVIDIA API key.',
+        provider: 'nfsg-unavailable',
+        model: 'none',
+        isAiGenerated: false,
         toolsUsed: [],
         actions: [],
       };
@@ -348,10 +349,10 @@ export class AiAssistantService {
     }
 
     return {
-      answer: this.deterministicFallback(cleanQ, langCode, commodity || account.farmer?.commodity),
-      provider: 'nfsg-offline-agronomy',
-      model: 'offline-guide',
-      isAiGenerated: true,
+      answer: 'AI Farm Helper is temporarily busy. Please try sending your question again in a moment.',
+      provider: 'nfsg-unavailable',
+      model: 'none',
+      isAiGenerated: false,
       toolsUsed,
       actions: collectedActions.slice(0, 4),
     };
@@ -418,12 +419,14 @@ export class AiAssistantService {
     };
 
     if (!cfg.apiKey) {
-      const fb = this.deterministicFallback(cleanQ, langCode, commodity || account.farmer?.commodity);
-      sendEvent('token', { delta: fb });
+      this.logger.error('NVIDIA_API_KEY is missing in environment variables.');
+      const msg = 'AI Farm Helper is not connected yet. The server administrator needs to configure the NVIDIA API key.';
+      sendEvent('token', { delta: msg });
       sendEvent('done', {
-        answer: fb,
-        provider: 'nfsg-offline-agronomy',
-        model: 'offline-guide',
+        answer: msg,
+        provider: 'nfsg-unavailable',
+        model: 'none',
+        isAiGenerated: false,
         toolsUsed: [],
         actions: [],
       });
@@ -550,18 +553,18 @@ export class AiAssistantService {
     }
 
     if (!closed && !res.writableEnded) {
-      const fb = this.deterministicFallback(cleanQ, langCode, commodity || account.farmer?.commodity);
+      const fallbackMsg = 'AI Farm Helper is temporarily busy. Please try sending your question again in a moment.';
       if (!streamedAnyContent) {
-        sendEvent('token', { delta: fb });
+        sendEvent('token', { delta: fallbackMsg });
       }
       if (collectedActions.length) {
         sendEvent('actions', { actions: collectedActions.slice(0, 4) });
       }
       sendEvent('done', {
-        answer: accumulatedRaw ? this.cleanResponseText(accumulatedRaw, langCode, cleanQ) : fb,
-        provider: streamedAnyContent ? 'nvidia-cloud' : 'nfsg-offline-agronomy',
-        model: streamedAnyContent ? activeModel : 'offline-guide',
-        isAiGenerated: true,
+        answer: accumulatedRaw ? this.cleanResponseText(accumulatedRaw, langCode, cleanQ) : fallbackMsg,
+        provider: streamedAnyContent ? 'nvidia-cloud' : 'nfsg-unavailable',
+        model: streamedAnyContent ? activeModel : 'none',
+        isAiGenerated: streamedAnyContent,
         toolsUsed,
         actions: collectedActions.slice(0, 4),
       });
@@ -1559,28 +1562,5 @@ export class AiAssistantService {
       text = text.replace(/[\u4E00-\u9FFF\u3040-\u30FF]+/g, '').replace(/[ \t]{2,}/g, ' ').trim();
     }
     return text;
-  }
-
-  private deterministicFallback(q: string, language: string, commodity?: string): string {
-    const low = q.toLowerCase();
-    const crop = commodity || 'your crop';
-    if (low.includes('map') || low.includes('measure') || low.includes('boundary')) {
-      return language === 'pcm'
-        ? 'Open Map Farm, tap Start Walk to walk around your farm edge, or tap directly on the satellite map to pin your corners, then save.'
-        : 'Open Map Farm, tap Start Walk to trace your farm perimeter with GPS, or tap directly on the map to pin corners, then save your boundary.';
-    }
-    if (low.includes('pest') || low.includes('insect') || low.includes('disease') || low.includes('leaf')) {
-      return language === 'pcm'
-        ? `Check under ${crop} leaves early morning. Remove bad leaves, keep farm clean from weeds, and message your Ward Agent before spraying chemical.`
-        : `Inspect the underside of ${crop} leaves early in the morning. Remove heavily affected leaves, keep weeds low, and confirm any spray treatment with your Ward Agent.`;
-    }
-    if (low.includes('fertil') || low.includes('npk') || low.includes('urea') || low.includes('manure')) {
-      return language === 'pcm'
-        ? `Apply NPK fertilizer 2 weeks after planting ${crop}, put am 5cm away from the plant stem when soil get small moisture.`
-        : `Apply NPK fertiliser about 2 weeks after planting ${crop}, placed 5 cm beside the stem when the soil is moist, and combine with compost or organic manure where available.`;
-    }
-    return language === 'pcm'
-      ? `For ${crop}, use certified seed, weed your farm early, and check weather before applying fertilizer. You fit also ask me to check your farms, live market prices, or weather.`
-      : `For ${crop}, start with certified seeds, weed early in the first 3 to 6 weeks, and check local weather before applying fertiliser. You can also ask me to check your farms, live prices, or today's weather.`;
   }
 }
