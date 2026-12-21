@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { MessagingService } from '../messaging/messaging.service';
 import { PushNotificationService } from '../messaging/push-notification.service';
 
 export type ReminderFrequency =
@@ -112,6 +113,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private prisma: PrismaService,
     private push: PushNotificationService,
+    private messaging: MessagingService,
   ) {}
 
   onModuleInit() {
@@ -195,6 +197,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
     if (!matchedAccountIds.length) return { notifiedCount: 0 };
 
     // 1. Persist in-app notifications in bulk so farmers see them immediately in the Bell tab
+    const nowIso = new Date().toISOString();
     await this.prisma.mobileNotification.createMany({
       data: matchedAccountIds.map((accountId) => ({
         accountId,
@@ -204,6 +207,17 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
         data: params.data as Prisma.InputJsonValue,
       })),
     });
+
+    // 1b. Emit real-time Socket.IO notification:new to all currently connected farmer apps
+    for (const accountId of matchedAccountIds) {
+      this.messaging.emitToAccount(accountId, 'notification:new', {
+        title: params.title,
+        body: params.body,
+        type: params.type,
+        data: params.data,
+        createdAt: nowIso,
+      });
+    }
 
     // 2. Dispatch push notifications asynchronously in small batches
     const pushData: Record<string, string> = {};

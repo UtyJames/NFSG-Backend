@@ -3,9 +3,11 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
 import {
   AllowIncompleteOnboarding,
+  AllowPendingAccount,
   AuthedMobileAccount,
   CurrentMobileAccount,
   MobileAuthGuard,
+  MobileRoles,
 } from '../common/mobile-auth.guard';
 import { ElevationProfileInput, MobileGisService, ValidatePolygonInput } from './gis.service';
 
@@ -13,7 +15,9 @@ import { ElevationProfileInput, MobileGisService, ValidatePolygonInput } from '.
 @ApiBearerAuth('JWT-auth')
 @Public()
 @UseGuards(MobileAuthGuard)
+@MobileRoles('FARMER', 'WARD_AGENT', 'LGA_COORDINATOR', 'STAFF', 'SUPER_ADMIN')
 @AllowIncompleteOnboarding()
+@AllowPendingAccount()
 @Controller('mobile/gis')
 export class MobileGisController {
   constructor(private gis: MobileGisService) {}

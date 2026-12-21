@@ -49,7 +49,15 @@ export class MobileAdminController {
   ) {}
 
   private superOnly(user: Admin) {
-    if (user.role !== 'SUPER_ADMIN') throw new ForbiddenException('Only Super Admins can perform this action');
+    if (!user || user.role !== 'SUPER_ADMIN') {
+      throw new ForbiddenException('Only Super Admins can perform this action');
+    }
+  }
+
+  private assertAdmin(user: Admin) {
+    if (!user || (user.role !== 'SUPER_ADMIN' && user.role !== 'STAFF')) {
+      throw new ForbiddenException('Admin privileges required');
+    }
   }
 
   private notify(accountId: string | undefined | null, title: string, body: string, type: string, data?: any) {
@@ -344,7 +352,8 @@ export class MobileAdminController {
   }
 
   @Delete('announcements/:id')
-  deleteAnnouncement(@Param('id') id: string) {
+  deleteAnnouncement(@Param('id') id: string, @CurrentUser() user: Admin) {
+    this.assertAdmin(user);
     return this.studio.deleteAnnouncement(id);
   }
 
@@ -387,12 +396,14 @@ export class MobileAdminController {
   }
 
   @Delete('opportunities/:id')
-  deleteOpportunity(@Param('id') id: string) {
+  deleteOpportunity(@Param('id') id: string, @CurrentUser() user: Admin) {
+    this.assertAdmin(user);
     return this.studio.deleteOpportunity(id);
   }
 
   @Post('opportunities/:id/remind')
-  remindOpportunity(@Param('id') id: string, @Body() body?: { message?: string }) {
+  remindOpportunity(@Param('id') id: string, @CurrentUser() user: Admin, @Body() body?: { message?: string }) {
+    this.assertAdmin(user);
     return this.studio.sendOpportunityReminder(id, body?.message);
   }
 

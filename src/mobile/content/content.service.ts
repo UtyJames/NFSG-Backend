@@ -4,6 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuthedMobileAccount } from '../common/mobile-auth.guard';
 import { parseFarmSizeHa } from '../common/phone.util';
 import {
+  canonicalizeCommodity,
   commoditiesMatch,
   LiveCommodityPrice,
   MarketPriceFeedService,
@@ -192,34 +193,83 @@ export class ContentService {
 
     const groups = new Map<string, typeof dbRows>();
     for (const r of dbRows) {
-      const k = `${r.commodity.toLowerCase()}|${r.market.toLowerCase()}|${r.unit.toLowerCase()}`;
+      const canon = canonicalizeCommodity(r.commodity);
+      const cname = canon?.canonical || r.commodity.trim();
+      const k = `${cname.toLowerCase()}|${r.market.trim().toLowerCase()}|${r.unit.trim().toLowerCase()}`;
       groups.set(k, [...(groups.get(k) ?? []), r]);
     }
-    const adminItems = [...groups.values()].map(([latest, previous]) => ({
-      id: latest.id,
-      commodity: latest.commodity,
-      variant: null as string | null,
-      market: latest.market,
-      state: latest.state,
-      unit: latest.unit,
-      priceType: 'Partner Verified' as string | null,
-      priceNgn: latest.priceNgn,
-      source: latest.source,
-      observedAt: latest.observedAt.toISOString(),
-      previousPriceNgn: previous?.priceNgn ?? null,
-      changePct:
-        previous && previous.priceNgn > 0
-          ? +(((latest.priceNgn - previous.priceNgn) / previous.priceNgn) * 100).toFixed(1)
-          : null,
-      _tier: 0,
-    }));
+    const adminItems = [...groups.values()].map(([latest, previous]) => {
+      const canon = canonicalizeCommodity(latest.commodity);
+      return {
+        id: latest.id,
+        commodity: canon?.canonical || latest.commodity.trim(),
+        displayName: canon?.displayName || latest.commodity.trim(),
+        variant: canon?.variant ?? null,
+        category: canon?.category || ('Produce' as const),
+        scope: 'NIGERIA' as const,
+        market: latest.market,
+        state: latest.state,
+        unit: latest.unit,
+        priceType: 'Verified Market' as string | null,
+        priceNgn: Math.round(latest.priceNgn),
+        minPriceNgn: null as number | null,
+        maxPriceNgn: null as number | null,
+        marketCount: 1,
+        markets: [
+          {
+            market: latest.market,
+            state: latest.state,
+            priceNgn: Math.round(latest.priceNgn),
+            unit: latest.unit,
+            changePct:
+              previous && previous.priceNgn > 0
+                ? +(((latest.priceNgn - previous.priceNgn) / previous.priceNgn) * 100).toFixed(1)
+                : null,
+          },
+        ],
+        source: latest.source || 'NFSG Verified',
+        observedAt: latest.observedAt.toISOString(),
+        previousPriceNgn: previous ? Math.round(previous.priceNgn) : null,
+        changePct:
+          previous && previous.priceNgn > 0
+            ? +(((latest.priceNgn - previous.priceNgn) / previous.priceNgn) * 100).toFixed(1)
+            : null,
+        _tier: 0,
+      };
+    });
 
     const feedItems = feed.items.map((item) => ({
       ...item,
-      _tier: item.priceType === 'Global Benchmark' ? 2 : 1,
+      _tier: item.scope === 'GLOBAL' ? 2 : 1,
     }));
 
-    const combined = [...adminItems, ...feedItems].map((item) => ({
+    // Strict deduplication by (commodity | displayName) prioritizing Admin > Nigeria Local > Global Benchmark
+    const dedupMap = new Map<string, (typeof adminItems)[number] | (typeof feedItems)[number]>();
+    for (const raw of [...adminItems, ...feedItems]) {
+      const dedupKey = `${raw.commodity.trim().toLowerCase()}|${(raw.displayName || raw.commodity).trim().toLowerCase()}`;
+      const existing = dedupMap.get(dedupKey);
+      if (!existing) {
+        dedupMap.set(dedupKey, raw);
+      } else if (raw._tier < existing._tier) {
+        // Higher priority source replaces lower priority source, preserving local markets breakdown if helpful
+        dedupMap.set(dedupKey, raw);
+      } else if (raw._tier === 0 && existing._tier === 0 && raw.market !== existing.market) {
+        // Merge multiple admin markets for the same commodity into its markets[] array instead of duplicating cards
+        const mergedMarkets = [...(existing.markets || []), ...(raw.markets || [])];
+        const prices = mergedMarkets.map((m) => m.priceNgn);
+        dedupMap.set(dedupKey, {
+          ...existing,
+          market: `Nigeria Avg (${mergedMarkets.length} markets)`,
+          priceNgn: Math.round(prices.reduce((s, p) => s + p, 0) / prices.length),
+          minPriceNgn: Math.min(...prices),
+          maxPriceNgn: Math.max(...prices),
+          marketCount: mergedMarkets.length,
+          markets: mergedMarkets.slice(0, 6),
+        });
+      }
+    }
+
+    const combined = [...dedupMap.values()].map((item) => ({
       ...item,
       matchesFarmer: farmerCommodities.some((fc) => commoditiesMatch(fc, item.commodity)),
     }));
@@ -227,6 +277,7 @@ export class ContentService {
     const availableCommodities = Array.from(new Set(combined.map((i) => i.commodity))).sort((a, b) =>
       a.localeCompare(b),
     );
+    const availableCategories = Array.from(new Set(combined.map((i) => i.category)));
     const hasFarmerCropMatch = combined.some((i) => i.matchesFarmer);
 
     let filtered = combined;
@@ -239,11 +290,17 @@ export class ContentService {
     const stateLower = farmerState?.toLowerCase();
     filtered.sort((a, b) => {
       if (a.matchesFarmer !== b.matchesFarmer) return a.matchesFarmer ? -1 : 1;
-      const aStateHit = !!stateLower && a.state?.toLowerCase() === stateLower;
-      const bStateHit = !!stateLower && b.state?.toLowerCase() === stateLower;
+      const aStateHit =
+        !!stateLower &&
+        (a.state?.toLowerCase() === stateLower ||
+          (a.markets || []).some((m) => m.state?.toLowerCase() === stateLower));
+      const bStateHit =
+        !!stateLower &&
+        (b.state?.toLowerCase() === stateLower ||
+          (b.markets || []).some((m) => m.state?.toLowerCase() === stateLower));
       if (aStateHit !== bStateHit) return aStateHit ? -1 : 1;
       if (a._tier !== b._tier) return a._tier - b._tier;
-      return Date.parse(b.observedAt) - Date.parse(a.observedAt);
+      return a.displayName.localeCompare(b.displayName);
     });
 
     const items = filtered.map(({ _tier, ...rest }) => rest);
@@ -257,6 +314,7 @@ export class ContentService {
       farmerState,
       hasFarmerCropMatch,
       availableCommodities,
+      availableCategories,
       sources,
       fxRateUsdNgn: feed.fxRateUsdNgn,
       lastUpdated,
@@ -265,11 +323,13 @@ export class ContentService {
 
   /** Indicative matching against farm size, commodity and state. Never a guarantee of approval. */
   async opportunities(account: AuthedMobileAccount) {
+    const startOfToday = new Date();
+    startOfToday.setUTCHours(0, 0, 0, 0);
     const list = await this.prisma.opportunity.findMany({
       where: {
         status: 'PUBLISHED',
         isActive: true,
-        OR: [{ deadline: null }, { deadline: { gte: new Date() } }],
+        OR: [{ deadline: null }, { deadline: { gte: startOfToday } }],
       },
       orderBy: [{ publishedAt: 'desc' }, { deadline: 'asc' }, { createdAt: 'desc' }],
       take: 100,

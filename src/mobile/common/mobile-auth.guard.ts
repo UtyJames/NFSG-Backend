@@ -92,6 +92,21 @@ export class MobileAuthGuard implements CanActivate {
       throw new ForbiddenException('You do not have access to this resource');
     }
 
+    // Security tightening: Pending accounts may still enter the app and read dashboards/profiles,
+    // or perform explicitly allowed onboarding/profile mutations (@AllowPendingAccount),
+    // but cannot perform privileged write actions (e.g. approving farms, assigning agents, field visits) until approved.
+    const allowPending = this.reflector.getAllAndOverride<boolean>(MOBILE_ALLOW_PENDING_KEY, [
+      ctx.getHandler(),
+      ctx.getClass(),
+    ]);
+    const method = String(req.method || 'GET').toUpperCase();
+    const isWriteAction = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+    if (account.status === 'PENDING_APPROVAL' && isWriteAction && !allowPending) {
+      throw new ForbiddenException(
+        'Your account is awaiting NFSG approval before you can submit or modify official records.',
+      );
+    }
+
     req.mobileAccount = account;
     return true;
   }
@@ -107,7 +122,10 @@ export function authoritativeRole(account: AuthedMobileAccount): MobileRole {
   if (account.agroDealer) return 'AGRO_DEALER';
   if (account.offTaker) return 'OFF_TAKER';
   if (account.distributor) return 'DISTRIBUTOR';
-  if (account.intendedRole) return account.intendedRole;
+  // Prevent privilege escalation: intendedRole can never elevate to STAFF or SUPER_ADMIN without a linked adminUser
+  if (account.intendedRole && account.intendedRole !== 'STAFF' && account.intendedRole !== 'SUPER_ADMIN') {
+    return account.intendedRole;
+  }
   return 'FARMER';
 }
 

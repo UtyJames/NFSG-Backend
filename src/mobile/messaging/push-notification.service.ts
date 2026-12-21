@@ -226,7 +226,10 @@ export class PushNotificationService {
                   data: payload.data,
                   android: {
                     priority: payload.highPriority ? 'HIGH' : 'NORMAL',
-                    notification: { channel_id: payload.channelId || 'nfsg_messages' },
+                    notification: {
+                      channel_id: payload.channelId || 'nfsg_messages',
+                      color: '#123C25',
+                    },
                   },
                 },
               },

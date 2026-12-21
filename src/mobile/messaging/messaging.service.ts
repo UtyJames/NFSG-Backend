@@ -74,6 +74,15 @@ export class MessagingService implements OnModuleDestroy {
     this.broadcaster = broadcaster;
   }
 
+  /** Safely emit a real-time socket event to a single connected mobile account. */
+  emitToAccount(accountId: string, event: string, payload: unknown) {
+    try {
+      this.broadcaster?.emitToAccount(accountId, event, payload);
+    } catch {
+      // Never allow transient socket errors to fail HTTP requests
+    }
+  }
+
   // ── Presence ────────────────────────────────────────────────────────────────
 
   isOnline(accountId: string): boolean {

@@ -8,10 +8,12 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
@@ -21,6 +23,7 @@ import {
   AuthedMobileAccount,
   CurrentMobileAccount,
   MobileAuthGuard,
+  MobileRoles,
 } from '../common/mobile-auth.guard';
 import { AiAssistantService } from './ai-assistant.service';
 import { ContentService, WeatherService } from './content.service';
@@ -40,11 +43,89 @@ export class MobileContentController {
   ) {}
 
   @Post('assistant/ask')
+  @MobileRoles(
+    'FARMER',
+    'WARD_AGENT',
+    'LGA_COORDINATOR',
+    'SUPPLIER',
+    'DISTRIBUTOR',
+    'AGRO_DEALER',
+    'OFF_TAKER',
+    'STAFF',
+    'SUPER_ADMIN',
+  )
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
   askAssistant(
     @CurrentMobileAccount() a: AuthedMobileAccount,
-    @Body() body: { question: string; language?: 'en' | 'pcm' | 'ha' | 'yo' | 'ig'; commodity?: string },
+    @Body()
+    body: {
+      question: string;
+      language?: string;
+      commodity?: string;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    },
   ) {
-    return this.assistant.ask(a, body.question, body.language || 'en', body.commodity);
+    return this.assistant.ask(a, body.question, body.language || 'en', body.commodity, body.history);
+  }
+
+  @Post('assistant/stream')
+  @MobileRoles(
+    'FARMER',
+    'WARD_AGENT',
+    'LGA_COORDINATOR',
+    'SUPPLIER',
+    'DISTRIBUTOR',
+    'AGRO_DEALER',
+    'OFF_TAKER',
+    'STAFF',
+    'SUPER_ADMIN',
+  )
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
+  async streamAssistant(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Body()
+    body: {
+      question: string;
+      language?: string;
+      commodity?: string;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    },
+    @Res() res: Response,
+  ) {
+    await this.assistant.streamAsk(
+      a,
+      body.question,
+      body.language || 'en',
+      body.commodity,
+      body.history,
+      res,
+    );
+  }
+
+  @Post('assistant/transcribe')
+  @MobileRoles(
+    'FARMER',
+    'WARD_AGENT',
+    'LGA_COORDINATOR',
+    'SUPPLIER',
+    'DISTRIBUTOR',
+    'AGRO_DEALER',
+    'OFF_TAKER',
+    'STAFF',
+    'SUPER_ADMIN',
+  )
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
+  @UseInterceptors(FileInterceptor('audio', { limits: { fileSize: 6 * 1024 * 1024 } }))
+  transcribeAssistantVoice(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @UploadedFile() file?: Express.Multer.File,
+    @Body('language') language?: string,
+  ) {
+    if (!file) throw new BadRequestException('No audio file uploaded');
+    return this.assistant.transcribeAudio(a, file, language || 'en');
   }
 
   @Get('weather')
