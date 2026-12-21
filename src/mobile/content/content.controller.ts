@@ -48,6 +48,8 @@ export class MobileContentController {
   }
 
   @Get('weather')
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
   weatherForecast(@Query('lat', ParseFloatPipe) lat: number, @Query('lng', ParseFloatPipe) lng: number) {
     return this.weather.forecast(lat, lng);
   }
@@ -62,8 +64,17 @@ export class MobileContentController {
   }
 
   @Get('opportunities')
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
   opportunities(@CurrentMobileAccount() a: AuthedMobileAccount) {
     return this.content.opportunities(a);
+  }
+
+  @Get('opportunities/:id')
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
+  opportunity(@Param('id') id: string, @CurrentMobileAccount() a: AuthedMobileAccount) {
+    return this.content.opportunity(id, a);
   }
 
   @Get('news')

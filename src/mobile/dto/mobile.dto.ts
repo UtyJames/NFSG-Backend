@@ -305,24 +305,45 @@ export class VisitReviewDto {
 }
 
 export class AnnouncementDto {
-  @IsString() @Length(3, 160) title: string;
-  @IsString() @Length(3, 400) summary: string;
-  @IsString() @Length(3, 20000) body: string;
+  @IsString() @Length(2, 200) title: string;
+  @IsOptional() @IsString() @MaxLength(500) summary?: string;
+  @IsOptional() @IsString() @MaxLength(40000) body?: string;
   @IsOptional() @IsString() @MaxLength(40) category?: string;
-  @IsOptional() @IsString() @MaxLength(500) imageUrl?: string;
+  @IsOptional() @IsString() @MaxLength(1000) imageUrl?: string;
+  @IsOptional() @IsString() @MaxLength(120) sourceName?: string;
+  @IsOptional() @IsString() @MaxLength(1000) sourceLogoUrl?: string;
+  @IsOptional() @IsArray() contentBlocks?: any[];
+  @IsOptional() @IsArray() media?: any[];
+  @IsOptional() @IsArray() links?: any[];
   @IsOptional() @IsBoolean() isPublished?: boolean;
+  @IsOptional() @IsBoolean() notifyFarmers?: boolean;
+  @IsOptional() @IsBoolean() notifyNow?: boolean;
+  @IsOptional() @IsIn(['NONE', 'DAILY', 'EVERY_3_DAYS', 'WEEKLY', 'BIWEEKLY', 'MONTHLY', 'CUSTOM']) reminderFrequency?: string;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(1) @Max(2160) reminderIntervalHours?: number;
+  @IsOptional() @IsString() @MaxLength(400) reminderMessage?: string;
 }
 
 export class OpportunityDto {
-  @IsString() @Length(3, 160) title: string;
-  @IsString() @Length(2, 120) provider: string;
-  @IsIn(['LOAN', 'GRANT', 'PROGRAMME', 'INPUT_SUPPORT', 'TRAINING', 'OTHER']) type: string;
-  @IsString() @Length(3, 400) summary: string;
-  @IsString() @Length(3, 20000) description: string;
+  @IsString() @Length(2, 200) title: string;
+  @IsOptional() @IsString() @MaxLength(140) provider?: string;
+  @IsOptional() @IsString() @MaxLength(1000) providerLogoUrl?: string;
+  @IsOptional() @IsString() @MaxLength(1000) coverImageUrl?: string;
+  @IsOptional() @IsIn(['LOAN', 'GRANT', 'PROGRAMME', 'INPUT_SUPPORT', 'TRAINING', 'OTHER']) type?: string;
+  @IsOptional() @IsString() @MaxLength(500) summary?: string;
+  @IsOptional() @IsString() @MaxLength(40000) description?: string;
+  @IsOptional() @IsArray() contentBlocks?: any[];
+  @IsOptional() @IsArray() media?: any[];
+  @IsOptional() @IsArray() links?: any[];
   @IsOptional() @IsObject() eligibility?: Record<string, any>;
-  @IsOptional() @IsString() @MaxLength(500) applyUrl?: string;
+  @IsOptional() @IsString() @MaxLength(1000) applyUrl?: string;
   @IsOptional() @IsString() deadline?: string;
+  @IsOptional() @IsIn(['DRAFT', 'PUBLISHED', 'ARCHIVED']) status?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
+  @IsOptional() @IsBoolean() notifyFarmers?: boolean;
+  @IsOptional() @IsBoolean() notifyNow?: boolean;
+  @IsOptional() @IsIn(['NONE', 'DAILY', 'EVERY_3_DAYS', 'WEEKLY', 'BIWEEKLY', 'MONTHLY', 'CUSTOM']) reminderFrequency?: string;
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(1) @Max(2160) reminderIntervalHours?: number;
+  @IsOptional() @IsString() @MaxLength(400) reminderMessage?: string;
 }
 
 export class CommodityPriceDto {

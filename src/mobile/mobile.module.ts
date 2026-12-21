@@ -11,6 +11,7 @@ import { MobileFarmerController } from './farmer/mobile-farmer.controller';
 import { LgaCoordinatorService, WardAgentService } from './field/field.service';
 import { LgaCoordinatorController, WardAgentController } from './field/field.controller';
 import { ContentService, WeatherService } from './content/content.service';
+import { ContentStudioService } from './content/content-studio.service';
 import { AiAssistantService } from './content/ai-assistant.service';
 import { MarketPriceFeedService } from './content/market-price.service';
 import { MobileContentController } from './content/content.controller';
@@ -32,6 +33,8 @@ import {
 } from './messaging/messaging.controller';
 import { MobileGisService } from './gis/gis.service';
 import { MobileGisController } from './gis/gis.controller';
+import { MobileWalletService } from './wallet/wallet.service';
+import { MobileWalletController } from './wallet/wallet.controller';
 
 /** NFSG mobile application API — all routes under /api/mobile/*. Additive; no existing routes changed. */
 @Module({
@@ -45,6 +48,7 @@ import { MobileGisController } from './gis/gis.controller';
     WardAgentService,
     LgaCoordinatorService,
     ContentService,
+    ContentStudioService,
     AiAssistantService,
     MarketPriceFeedService,
     WeatherService,
@@ -57,6 +61,7 @@ import { MobileGisController } from './gis/gis.controller';
     MessagingGateway,
     MobileGisService,
     PartnerService,
+    MobileWalletService,
   ],
   controllers: [
     MobileAuthController,
@@ -72,6 +77,7 @@ import { MobileGisController } from './gis/gis.controller';
     MobileMessagingController,
     MobileAttachmentDownloadController,
     MobileGisController,
+    MobileWalletController,
   ],
 })
 export class MobileModule {}

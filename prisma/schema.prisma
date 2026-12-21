@@ -381,6 +381,7 @@ model MobileAccount {
   outgoingCalls    CallSession[]             @relation("CallCaller")
   incomingCalls    CallSession[]             @relation("CallCallee")
   deviceTokens     MobileDeviceToken[]
+  wallet           MobileWallet?
 
   @@index([email])
   @@map("mobile_accounts")
@@ -527,36 +528,66 @@ model FieldVisit {
 }
 
 model Announcement {
-  id          String    @id @default(cuid())
-  title       String
-  summary     String
-  body        String
-  category    String    @default("NEWS")
-  imageUrl    String?
-  isPublished Boolean   @default(false)
-  publishedAt DateTime?
-  authorId    String?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  id                    String    @id @default(cuid())
+  title                 String
+  summary               String
+  body                  String
+  category              String    @default("NEWS")
+  imageUrl              String?
+  sourceName            String?
+  sourceLogoUrl         String?
+  contentBlocks         Json?     // Mini-Notion structured blocks
+  media                 Json?     // [{ id, url, type, caption?, name? }]
+  links                 Json?     // [{ label, url, openInApp?: boolean }]
+  isPublished           Boolean   @default(false)
+  publishedAt           DateTime?
+  authorId              String?
+  notifyFarmers         Boolean   @default(true)
+  reminderFrequency     String    @default("NONE") // NONE | DAILY | EVERY_3_DAYS | WEEKLY | BIWEEKLY | MONTHLY | CUSTOM
+  reminderIntervalHours Int?
+  reminderMessage       String?
+  lastRemindedAt        DateTime?
+  nextReminderAt        DateTime?
+  reminderCount         Int       @default(0)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
   @@index([isPublished, publishedAt])
+  @@index([nextReminderAt])
   @@map("mobile_announcements")
 }
 
 model Opportunity {
-  id          String    @id @default(cuid())
-  title       String
-  provider    String
-  type        String    // LOAN | GRANT | PROGRAMME | INPUT_SUPPORT | TRAINING | OTHER
-  summary     String
-  description String
-  eligibility Json?     // { commodities?: string[], states?: string[], minFarmSizeHa?: number, maxFarmSizeHa?: number }
-  applyUrl    String?
-  deadline    DateTime?
-  isActive    Boolean   @default(true)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  id                    String    @id @default(cuid())
+  title                 String
+  provider              String
+  providerLogoUrl       String?
+  coverImageUrl         String?
+  type                  String    // LOAN | GRANT | PROGRAMME | INPUT_SUPPORT | TRAINING | OTHER
+  summary               String
+  description           String
+  contentBlocks         Json?     // Mini-Notion structured blocks
+  media                 Json?     // [{ id, url, type, caption?, name? }]
+  links                 Json?     // [{ label, url, openInApp?: boolean }]
+  eligibility           Json?     // { commodities?: string[], states?: string[], minFarmSizeHa?: number, maxFarmSizeHa?: number }
+  applyUrl              String?
+  deadline              DateTime?
+  status                String    @default("PUBLISHED") // DRAFT | PUBLISHED | ARCHIVED
+  publishedAt           DateTime?
+  authorId              String?
+  isActive              Boolean   @default(true)
+  notifyFarmers         Boolean   @default(true)
+  reminderFrequency     String    @default("NONE") // NONE | DAILY | EVERY_3_DAYS | WEEKLY | BIWEEKLY | MONTHLY | CUSTOM
+  reminderIntervalHours Int?
+  reminderMessage       String?
+  lastRemindedAt        DateTime?
+  nextReminderAt        DateTime?
+  reminderCount         Int       @default(0)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
+  @@index([status, isActive, deadline])
+  @@index([nextReminderAt])
   @@map("mobile_opportunities")
 }
 
@@ -980,5 +1011,70 @@ model ProcurementRequest {
   @@index([offTakerId, createdAt(sort: Desc)])
   @@index([status])
   @@map("procurement_requests")
+}
+
+// ===============================================================================
+//  MOBILE WALLET & INPUT VOUCHER LEDGER (additive tables only)
+// ===============================================================================
+
+enum WalletStatus {
+  ACTIVE
+  FROZEN
+  PENDING_KYC
+}
+
+enum WalletTxType {
+  CREDIT
+  DEBIT
+  INPUT_VOUCHER
+  GRANT_DISBURSEMENT
+  SETTLEMENT
+  WITHDRAWAL
+}
+
+enum WalletTxStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+model MobileWallet {
+  id                String              @id @default(cuid())
+  accountId         String              @unique
+  account           MobileAccount       @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  walletNumber      String              @unique // e.g. NFSG-WLT-2026-XXXXXX
+  currency          String              @default("NGN")
+  balanceNgn        Float               @default(0)
+  voucherBalanceNgn Float               @default(0)
+  status            WalletStatus        @default(ACTIVE)
+  bankName          String?
+  accountNumber     String?
+  accountName       String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  transactions      WalletTransaction[]
+
+  @@index([accountId])
+  @@map("mobile_wallets")
+}
+
+model WalletTransaction {
+  id            String         @id @default(cuid())
+  walletId      String
+  wallet        MobileWallet   @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  reference     String         @unique
+  type          WalletTxType
+  status        WalletTxStatus @default(COMPLETED)
+  amountNgn     Float
+  balanceAfterNgn Float
+  title         String
+  description   String?
+  metadata      Json?
+  createdAt     DateTime       @default(now())
+
+  @@index([walletId, createdAt(sort: Desc)])
+  @@index([type])
+  @@map("mobile_wallet_transactions")
 }
 

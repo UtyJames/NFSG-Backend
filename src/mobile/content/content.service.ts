@@ -54,12 +54,23 @@ export class WeatherService {
       wind_speed_unit: 'kmh',
     });
     let raw: any;
-    try {
-      const res = await fetch(`${this.baseUrl}?${params}`, { signal: AbortSignal.timeout(8000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      raw = await res.json();
-    } catch (err) {
-      this.logger.warn(`Weather provider error: ${(err as Error).message}`);
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(`${this.baseUrl}?${params}`, {
+          headers: { Accept: 'application/json', 'User-Agent': 'NFSG-Platform/1.0' },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        raw = await res.json();
+        if (raw?.current) break;
+        throw new Error('Incomplete weather payload');
+      } catch (err) {
+        lastErr = err as Error;
+        this.logger.warn(`Weather provider attempt ${attempt + 1} error: ${lastErr.message}`);
+      }
+    }
+    if (!raw?.current) {
       if (hit) return { ...hit.data, cached: true, stale: true };
       throw new BadGatewayException('Weather information is temporarily unavailable');
     }
@@ -126,7 +137,16 @@ export class ContentService {
         orderBy: { publishedAt: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
-        select: { id: true, title: true, summary: true, category: true, imageUrl: true, publishedAt: true },
+        select: {
+          id: true,
+          title: true,
+          summary: true,
+          category: true,
+          imageUrl: true,
+          sourceName: true,
+          sourceLogoUrl: true,
+          publishedAt: true,
+        },
       }),
     ]);
     return { items, total, page, limit, hasMore: page * limit < total };
@@ -246,8 +266,12 @@ export class ContentService {
   /** Indicative matching against farm size, commodity and state. Never a guarantee of approval. */
   async opportunities(account: AuthedMobileAccount) {
     const list = await this.prisma.opportunity.findMany({
-      where: { isActive: true, OR: [{ deadline: null }, { deadline: { gte: new Date() } }] },
-      orderBy: [{ deadline: 'asc' }, { createdAt: 'desc' }],
+      where: {
+        status: 'PUBLISHED',
+        isActive: true,
+        OR: [{ deadline: null }, { deadline: { gte: new Date() } }],
+      },
+      orderBy: [{ publishedAt: 'desc' }, { deadline: 'asc' }, { createdAt: 'desc' }],
       take: 100,
     });
     const f = account.farmer;
@@ -276,6 +300,41 @@ export class ContentService {
         const match = !f ? 'UNKNOWN' : misses.length ? 'UNLIKELY' : reasons.length ? 'LIKELY' : 'POSSIBLE';
         return { ...o, match, matchReasons: reasons, matchGaps: misses };
       }),
+    };
+  }
+
+  async opportunity(id: string, account: AuthedMobileAccount) {
+    const o = await this.prisma.opportunity.findFirst({
+      where: { id, status: 'PUBLISHED', isActive: true },
+    });
+    if (!o) throw new NotFoundException('Opportunity not found');
+    const f = account.farmer;
+    let sizeHa: number | null = null;
+    if (f) {
+      const agg = await this.prisma.farm.aggregate({ where: { farmerId: f.id }, _sum: { verifiedAreaHa: true, measuredAreaHa: true } });
+      sizeHa = agg._sum.verifiedAreaHa || agg._sum.measuredAreaHa || parseFarmSizeHa(f.farmSize);
+    }
+    const norm = (s: string) => s.trim().toLowerCase();
+    const e = (o.eligibility as any) || {};
+    const reasons: string[] = [];
+    const misses: string[] = [];
+    if (f && Array.isArray(e.commodities) && e.commodities.length) {
+      (e.commodities.map(norm).includes(norm(f.commodity)) ? reasons : misses).push(`Crop: ${f.commodity}`);
+    }
+    if (f && Array.isArray(e.states) && e.states.length) {
+      (e.states.map(norm).includes(norm(f.state)) ? reasons : misses).push(`Location: ${f.state}`);
+    }
+    if (sizeHa != null && (e.minFarmSizeHa != null || e.maxFarmSizeHa != null)) {
+      const ok = (e.minFarmSizeHa == null || sizeHa >= e.minFarmSizeHa) && (e.maxFarmSizeHa == null || sizeHa <= e.maxFarmSizeHa);
+      (ok ? reasons : misses).push(`Farm size: ${sizeHa} ha`);
+    }
+    const match = !f ? 'UNKNOWN' : misses.length ? 'UNLIKELY' : reasons.length ? 'LIKELY' : 'POSSIBLE';
+    return {
+      ...o,
+      match,
+      matchReasons: reasons,
+      matchGaps: misses,
+      disclaimer: 'Eligibility shown is indicative only and does not guarantee approval. Final decisions rest with each provider.',
     };
   }
 

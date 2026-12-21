@@ -1,9 +1,26 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Query } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Query,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AdminUser, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { normalizePhone } from '../common/phone.util';
+import { ContentStudioService } from '../content/content-studio.service';
+import { MobileUploadService } from '../content/mobile-upload.service';
 import {
   AnnouncementDto,
   ClaimDecisionDto,
@@ -25,7 +42,11 @@ type Admin = Pick<AdminUser, 'id' | 'role' | 'fullName' | 'username' | 'email'>;
 @ApiBearerAuth('JWT-auth')
 @Controller('mobile/admin')
 export class MobileAdminController {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private studio: ContentStudioService,
+    private uploads: MobileUploadService,
+  ) {}
 
   private superOnly(user: Admin) {
     if (user.role !== 'SUPER_ADMIN') throw new ForbiddenException('Only Super Admins can perform this action');
@@ -269,30 +290,110 @@ export class MobileAdminController {
     return this.prisma.mobileAccount.update({ where: { id }, data, select: { id: true, ninStatus: true, bvnStatus: true } });
   }
 
-  // ── Content management ────────────────────────────────────────────────────
+  // ── Content Studio (Opportunities & News / Insights) ──────────────────────
+
+  @Post('studio/upload')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 15 * 1024 * 1024 } }))
+  async uploadStudioAsset(@UploadedFile() file?: Express.Multer.File) {
+    if (!file) throw new BadRequestException('No file uploaded');
+    if (!/^(image\/(jpeg|jpg|png|webp|gif|svg\+xml)|video\/(mp4|webm|quicktime)|application\/pdf)$/i.test(file.mimetype)) {
+      throw new BadRequestException('Only images (JPG, PNG, WebP, GIF, SVG), videos (MP4/WebM), or PDFs are allowed');
+    }
+    const { url } = await this.uploads.save(file, 'studio');
+    const kind = file.mimetype.startsWith('video/')
+      ? 'video'
+      : file.mimetype === 'application/pdf'
+        ? 'pdf'
+        : 'image';
+    return {
+      url,
+      type: kind,
+      mimeType: file.mimetype,
+      name: file.originalname,
+      sizeBytes: file.size,
+    };
+  }
+
+  @Post('studio/audience-estimate')
+  audienceEstimate(@Body() body: { states?: string[]; commodities?: string[] }) {
+    return this.studio.estimateAudience(body?.states, body?.commodities);
+  }
 
   @Get('announcements')
-  announcements() {
-    return this.prisma.announcement.findMany({ orderBy: { createdAt: 'desc' }, take: 100 });
+  announcements(
+    @Query('status') status?: string,
+    @Query('category') category?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.studio.listAnnouncements({ status, category, search });
+  }
+
+  @Get('announcements/:id')
+  announcement(@Param('id') id: string) {
+    return this.studio.getAnnouncement(id);
   }
 
   @Post('announcements')
   createAnnouncement(@Body() body: AnnouncementDto, @CurrentUser() user: Admin) {
-    return this.prisma.announcement.create({
-      data: { ...body, authorId: user.id, publishedAt: body.isPublished ? new Date() : null },
-    });
+    return this.studio.createAnnouncement(body, user.id);
+  }
+
+  @Patch('announcements/:id')
+  updateAnnouncement(@Param('id') id: string, @Body() body: Record<string, any>) {
+    return this.studio.updateAnnouncement(id, body);
+  }
+
+  @Delete('announcements/:id')
+  deleteAnnouncement(@Param('id') id: string) {
+    return this.studio.deleteAnnouncement(id);
   }
 
   @Patch('announcements/:id/publish')
-  async publish(@Param('id') id: string, @Body() body: { isPublished?: boolean }) {
+  async publish(@Param('id') id: string, @Body() body: { isPublished?: boolean; notifyFarmers?: boolean }) {
     const isPublished = body?.isPublished !== false;
-    return this.prisma.announcement.update({ where: { id }, data: { isPublished, publishedAt: isPublished ? new Date() : null } });
+    return this.studio.updateAnnouncement(id, {
+      isPublished,
+      ...(body?.notifyFarmers !== undefined ? { notifyFarmers: body.notifyFarmers } : {}),
+    });
+  }
+
+  @Post('announcements/:id/remind')
+  remindAnnouncement(@Param('id') id: string, @Body() body?: { message?: string }) {
+    return this.studio.sendAnnouncementReminder(id, body?.message);
+  }
+
+  @Get('opportunities')
+  opportunities(
+    @Query('status') status?: string,
+    @Query('type') type?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.studio.listOpportunities({ status, type, search });
+  }
+
+  @Get('opportunities/:id')
+  opportunity(@Param('id') id: string) {
+    return this.studio.getOpportunity(id);
   }
 
   @Post('opportunities')
   createOpportunity(@Body() body: OpportunityDto, @CurrentUser() user: Admin) {
-    this.superOnly(user);
-    return this.prisma.opportunity.create({ data: { ...body, deadline: body.deadline ? new Date(body.deadline) : null } });
+    return this.studio.createOpportunity(body, user.id);
+  }
+
+  @Patch('opportunities/:id')
+  updateOpportunity(@Param('id') id: string, @Body() body: Record<string, any>) {
+    return this.studio.updateOpportunity(id, body);
+  }
+
+  @Delete('opportunities/:id')
+  deleteOpportunity(@Param('id') id: string) {
+    return this.studio.deleteOpportunity(id);
+  }
+
+  @Post('opportunities/:id/remind')
+  remindOpportunity(@Param('id') id: string, @Body() body?: { message?: string }) {
+    return this.studio.sendOpportunityReminder(id, body?.message);
   }
 
   @Post('market-prices')
