@@ -997,7 +997,35 @@ export class WardAgentService {
     });
     if (!farm) throw new NotFoundException('Farm not found in your LGA');
     if (farm.status === 'VERIFIED') {
-      throw new BadRequestException('This farm boundary is already verified and cannot be overwritten.');
+      const requestedBookingId =
+        typeof body?.bookingId === 'string' && body.bookingId.trim() ? body.bookingId.trim() : null;
+      let reassignedForGeoMapping = false;
+      if (requestedBookingId && account.wardAgentId) {
+        const reassignment = await this.prisma.visitBooking.findFirst({
+          where: {
+            id: requestedBookingId,
+            wardAgentId: account.wardAgentId,
+            farmerId: farm.farmer.id,
+            status: 'ACCEPTED',
+          },
+        });
+        if (reassignment) {
+          const objs = readJsonArray<ActivityObjective>(reassignment.objectives);
+          const hasOpenGeoTask = objs.some(
+            (o) => isGeoMappingObjective(o) && (!o.completed || o.reviewStatus === 'REJECTED'),
+          );
+          const createdAfterVerify =
+            !farm.verifiedAt || reassignment.createdAt.getTime() >= farm.verifiedAt.getTime();
+          if (hasOpenGeoTask && createdAfterVerify) {
+            reassignedForGeoMapping = true;
+          }
+        }
+      }
+      if (!reassignedForGeoMapping) {
+        throw new BadRequestException(
+          'This farm geo-map has already been approved and is view-only unless you are reassigned for geo-mapping.',
+        );
+      }
     }
     const photos = Array.isArray(body?.photos)
       ? body.photos.filter((p: unknown): p is string => typeof p === 'string' && p.trim().length > 0).slice(0, 10)
@@ -1553,7 +1581,13 @@ export class LgaCoordinatorService {
   async reviewFarm(
     account: AuthedMobileAccount,
     farmId: string,
-    body: { decision: 'VERIFIED' | 'REJECTED'; measurementId?: string; verifiedAreaHa?: number; note?: string },
+    body: {
+      decision: 'VERIFIED' | 'REJECTED';
+      measurementId?: string;
+      verifiedAreaHa?: number;
+      note?: string;
+      extraPhotos?: string[];
+    },
   ) {
     if (body.decision !== 'VERIFIED' && body.decision !== 'REJECTED') {
       throw new BadRequestException('Decision must be VERIFIED or REJECTED');
@@ -1603,6 +1637,17 @@ export class LgaCoordinatorService {
       }
     }
 
+    const existingFarmPhotos = Array.isArray(farm.photos)
+      ? (farm.photos as unknown[]).filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    const measPhotos = Array.isArray(targetMeasurement?.photos)
+      ? (targetMeasurement.photos as unknown[]).filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    const extraPhotos = Array.isArray(body.extraPhotos)
+      ? body.extraPhotos.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    const mergedVerifiedPhotos = Array.from(new Set([...measPhotos, ...extraPhotos, ...existingFarmPhotos])).slice(0, 15);
+
     const updated = await this.prisma.farm.update({
       where: { id: farm.id },
       data: {
@@ -1614,8 +1659,8 @@ export class LgaCoordinatorService {
         ...(body.decision === 'VERIFIED' && targetMeasurement?.wardAgentId
           ? { mappedByAgentId: targetMeasurement.wardAgentId }
           : {}),
-        ...(body.decision === 'VERIFIED' && targetMeasurement?.photos
-          ? { photos: targetMeasurement.photos as Prisma.InputJsonValue }
+        ...(body.decision === 'VERIFIED' && mergedVerifiedPhotos.length > 0
+          ? { photos: mergedVerifiedPhotos as Prisma.InputJsonValue }
           : {}),
       },
       include: {
@@ -2065,6 +2110,7 @@ export class LgaCoordinatorService {
       decision: dto.decision === 'APPROVED' ? 'VERIFIED' : 'REJECTED',
       measurementId: dto.measurementId || geo.measurementId,
       note: note || undefined,
+      extraPhotos: readJsonArray<string>(existing.photos),
     });
 
     const nowIso = new Date().toISOString();
@@ -2166,6 +2212,7 @@ export class LgaCoordinatorService {
           decision: 'VERIFIED',
           measurementId: geo.measurementId,
           note: note || `Approved and closed via activity "${existing.activityName}"`,
+          extraPhotos: readJsonArray<string>(existing.photos),
         });
       } catch {
         // Continue closing activity even if farm was already verified

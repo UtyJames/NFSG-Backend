@@ -67,6 +67,32 @@ export interface SafePublicProfile {
     address: string | null;
     areaHa: number | null;
     status: string;
+    latitude?: number | null;
+    longitude?: number | null;
+    verifiedAt?: string | null;
+    verifiedBy?: string | null;
+    visitedAt?: string | null;
+    mappedByAgent?: {
+      id: string;
+      agentId: string;
+      fullName: string;
+      ward: string | null;
+      avatarUrl: string | null;
+    } | null;
+    approvedMap?: {
+      measurementId: string;
+      method: string;
+      polygon: number[][];
+      areaSqm: number;
+      areaHa: number;
+      perimeterM: number;
+      pointCount: number;
+      avgAccuracyM: number | null;
+      photos: string[];
+      recordedAt: string;
+      approvedAt: string | null;
+      approvedBy: string | null;
+    } | null;
   }[];
   summaryItems: { label: string; value: string }[];
   canMessage: boolean;
@@ -1343,10 +1369,48 @@ export class MessagingPermissionService {
               ward: true,
               lga: true,
               state: true,
+              latitude: true,
+              longitude: true,
               declaredAreaHa: true,
               measuredAreaHa: true,
               verifiedAreaHa: true,
+              verifiedAt: true,
+              verifiedBy: true,
+              photos: true,
               status: true,
+              mappedByAgent: {
+                select: {
+                  id: true,
+                  agentId: true,
+                  fullName: true,
+                  ward: true,
+                  mobileAccount: { select: { id: true, avatarUrl: true } },
+                },
+              },
+              visits: {
+                orderBy: { visitedAt: 'desc' },
+                take: 1,
+                select: { visitedAt: true },
+              },
+              measurements: {
+                where: { source: 'AGENT' },
+                orderBy: { createdAt: 'desc' },
+                take: 5,
+                select: {
+                  id: true,
+                  method: true,
+                  polygon: true,
+                  areaSqm: true,
+                  perimeterM: true,
+                  pointCount: true,
+                  avgAccuracyM: true,
+                  photos: true,
+                  reviewStatus: true,
+                  reviewedByName: true,
+                  reviewedAt: true,
+                  createdAt: true,
+                },
+              },
             },
           },
           _count: { select: { farms: true } },
@@ -1424,19 +1488,69 @@ export class MessagingPermissionService {
         lga: f.lga,
         ward: f.ward,
         address: primaryAddress,
-        farms: f.farms.map((fm) => ({
-          id: fm.id,
-          name: fm.name,
-          commodity: fm.commodity,
-          address:
-            fm.address?.trim() ||
-            [fm.ward ? `${fm.ward} Ward` : null, fm.lga || null, fm.state || null]
-              .filter(Boolean)
-              .join(', ') ||
-            null,
-          areaHa: fm.verifiedAreaHa ?? fm.measuredAreaHa ?? fm.declaredAreaHa ?? null,
-          status: fm.status,
-        })),
+        farms: f.farms.map((fm) => {
+          const approvedMeas =
+            fm.measurements.find((m) => m.reviewStatus === 'APPROVED') ||
+            (fm.status === 'VERIFIED' ? fm.measurements[0] : null) ||
+            null;
+          const farmPhotos = Array.isArray(fm.photos)
+            ? (fm.photos as unknown[]).filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+            : [];
+          const measPhotos = Array.isArray(approvedMeas?.photos)
+            ? (approvedMeas.photos as unknown[]).filter(
+                (p): p is string => typeof p === 'string' && p.trim().length > 0,
+              )
+            : [];
+          const mergedPhotos = Array.from(new Set([...farmPhotos, ...measPhotos])).slice(0, 15);
+          const approvedAt = fm.verifiedAt ?? approvedMeas?.reviewedAt ?? approvedMeas?.createdAt ?? null;
+          const approvedBy = fm.verifiedBy ?? approvedMeas?.reviewedByName ?? null;
+          const visitedAt = fm.visits?.[0]?.visitedAt ?? approvedMeas?.createdAt ?? null;
+
+          return {
+            id: fm.id,
+            name: fm.name,
+            commodity: fm.commodity,
+            address:
+              fm.address?.trim() ||
+              [fm.ward ? `${fm.ward} Ward` : null, fm.lga || null, fm.state || null]
+                .filter(Boolean)
+                .join(', ') ||
+              null,
+            areaHa: fm.verifiedAreaHa ?? fm.measuredAreaHa ?? fm.declaredAreaHa ?? null,
+            status: fm.status,
+            latitude: fm.latitude ?? null,
+            longitude: fm.longitude ?? null,
+            verifiedAt: fm.verifiedAt ? fm.verifiedAt.toISOString() : null,
+            verifiedBy: approvedBy,
+            visitedAt: visitedAt ? visitedAt.toISOString() : null,
+            mappedByAgent: fm.mappedByAgent
+              ? {
+                  id: fm.mappedByAgent.id,
+                  agentId: fm.mappedByAgent.agentId,
+                  fullName: fm.mappedByAgent.fullName,
+                  ward: fm.mappedByAgent.ward ?? null,
+                  avatarUrl: fm.mappedByAgent.mobileAccount?.avatarUrl ?? null,
+                }
+              : null,
+            approvedMap:
+              fm.status === 'VERIFIED' && approvedMeas
+                ? {
+                    measurementId: approvedMeas.id,
+                    method: approvedMeas.method,
+                    polygon: Array.isArray(approvedMeas.polygon) ? (approvedMeas.polygon as number[][]) : [],
+                    areaSqm: approvedMeas.areaSqm,
+                    areaHa: +(approvedMeas.areaSqm / 10000).toFixed(4),
+                    perimeterM: approvedMeas.perimeterM,
+                    pointCount: approvedMeas.pointCount,
+                    avgAccuracyM: approvedMeas.avgAccuracyM ?? null,
+                    photos: mergedPhotos,
+                    recordedAt: approvedMeas.createdAt.toISOString(),
+                    approvedAt: approvedAt ? approvedAt.toISOString() : null,
+                    approvedBy,
+                  }
+                : null,
+          };
+        }),
         summaryItems: [
           { label: 'Member ID', value: f.memberId },
           { label: 'Primary Commodity', value: f.commodity },
