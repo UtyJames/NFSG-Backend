@@ -597,6 +597,7 @@ model Announcement {
   isPublished           Boolean   @default(false)
   publishedAt           DateTime?
   authorId              String?
+  targetRoles           String[]  @default(["FARMER"])
   notifyFarmers         Boolean   @default(true)
   reminderFrequency     String    @default("NONE") // NONE | DAILY | EVERY_3_DAYS | WEEKLY | BIWEEKLY | MONTHLY | CUSTOM
   reminderIntervalHours Int?
@@ -631,6 +632,7 @@ model Opportunity {
   publishedAt           DateTime?
   authorId              String?
   isActive              Boolean   @default(true)
+  targetRoles           String[]  @default(["FARMER"])
   notifyFarmers         Boolean   @default(true)
   reminderFrequency     String    @default("NONE") // NONE | DAILY | EVERY_3_DAYS | WEEKLY | BIWEEKLY | MONTHLY | CUSTOM
   reminderIntervalHours Int?

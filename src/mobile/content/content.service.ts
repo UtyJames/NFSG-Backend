@@ -26,6 +26,7 @@ const describe = (code: number) => WMO[code] ?? ['Unknown', 'cloudy'];
 export class WeatherService {
   private readonly logger = new Logger(WeatherService.name);
   private cache = new Map<string, { at: number; data: any }>();
+  private geoCache = new Map<string, { at: number; lat: number; lng: number; resolvedName: string }>();
   private readonly ttlMs: number;
   private readonly baseUrl: string;
 
@@ -33,6 +34,79 @@ export class WeatherService {
     this.ttlMs = Number(config.get('WEATHER_CACHE_MINUTES') || 20) * 60_000;
     // Open-Meteo needs no key for non-commercial use; set WEATHER_BASE_URL to the customer endpoint for commercial plans.
     this.baseUrl = config.get('WEATHER_BASE_URL') || 'https://api.open-meteo.com/v1/forecast';
+  }
+
+  /** Resolve exact Nigerian LGA coordinates via Open-Meteo Geocoding API (cached 24h) with fallback. */
+  async forecastForPlace(lga?: string, state?: string, fallbackLat?: number, fallbackLng?: number) {
+    const cleanLga = (lga || '').trim();
+    const cleanState = (state || '').trim();
+    const cacheKey = `${cleanLga.toLowerCase()}|${cleanState.toLowerCase()}`;
+
+    let lat = fallbackLat;
+    let lng = fallbackLng;
+    let resolvedLabel = [cleanLga, cleanState].filter(Boolean).join(', ') || 'Nigeria';
+
+    const cachedGeo = cacheKey !== '|' ? this.geoCache.get(cacheKey) : undefined;
+    if (cachedGeo && Date.now() - cachedGeo.at < 24 * 3600_000) {
+      lat = cachedGeo.lat;
+      lng = cachedGeo.lng;
+      resolvedLabel = cachedGeo.resolvedName;
+    } else if (cleanLga) {
+      const queries = [
+        `${cleanLga}`,
+        cleanState ? `${cleanLga} ${cleanState}` : '',
+      ].filter(Boolean);
+
+      for (const q of queries) {
+        try {
+          const qs = new URLSearchParams({
+            name: q,
+            count: '8',
+            language: 'en',
+            format: 'json',
+            countryCode: 'NG',
+          });
+          const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?${qs}`, {
+            headers: { Accept: 'application/json', 'User-Agent': 'NFSG-Platform/1.0' },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!res.ok) continue;
+          const json: any = await res.json();
+          const results: any[] = Array.isArray(json?.results) ? json.results : [];
+          if (!results.length) continue;
+
+          const stateLower = cleanState.toLowerCase().replace(/\s*state$/i, '');
+          const best =
+            (stateLower
+              ? results.find((r) =>
+                  String(r.admin1 || '')
+                    .toLowerCase()
+                    .includes(stateLower),
+                )
+              : null) || results[0];
+
+          if (best && isFinite(Number(best.latitude)) && isFinite(Number(best.longitude))) {
+            lat = Number(best.latitude);
+            lng = Number(best.longitude);
+            resolvedLabel = [cleanLga, cleanState || best.admin1].filter(Boolean).join(', ');
+            this.geoCache.set(cacheKey, { at: Date.now(), lat, lng, resolvedName: resolvedLabel });
+            break;
+          }
+        } catch (err) {
+          this.logger.warn(`LGA geocoding failed for "${q}": ${(err as Error).message}`);
+        }
+      }
+    }
+
+    if (lat == null || lng == null || !isFinite(lat) || !isFinite(lng)) {
+      throw new BadRequestException('Provide a valid LGA/State or latitude/longitude');
+    }
+
+    const forecast = await this.forecast(lat, lng);
+    return {
+      ...forecast,
+      placeLabel: resolvedLabel,
+    };
   }
 
   async forecast(lat: number, lng: number) {
@@ -51,7 +125,7 @@ export class WeatherService {
       hourly: 'temperature_2m,precipitation_probability,weather_code',
       daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum',
       timezone: 'Africa/Lagos',
-      forecast_days: '5',
+      forecast_days: '10',
       wind_speed_unit: 'kmh',
     });
     let raw: any;
@@ -129,8 +203,19 @@ export class ContentService {
     private marketFeed?: MarketPriceFeedService,
   ) {}
 
-  async news(page = 1, limit = 20) {
-    const where = { isPublished: true };
+  async news(page = 1, limit = 20, account?: AuthedMobileAccount) {
+    const isAdmin = account?.role === 'STAFF' || account?.role === 'SUPER_ADMIN';
+    const roleFilter =
+      account?.role && !isAdmin
+        ? {
+            OR: [
+              { targetRoles: { has: account.role } },
+              { targetRoles: { has: 'ALL' } },
+              ...(account.role === 'FARMER' ? [{ targetRoles: { isEmpty: true } }] : []),
+            ],
+          }
+        : {};
+    const where: any = { isPublished: true, ...roleFilter };
     const [total, items] = await Promise.all([
       this.prisma.announcement.count({ where }),
       this.prisma.announcement.findMany({
@@ -146,6 +231,7 @@ export class ContentService {
           imageUrl: true,
           sourceName: true,
           sourceLogoUrl: true,
+          targetRoles: true,
           publishedAt: true,
         },
       }),
@@ -325,11 +411,26 @@ export class ContentService {
   async opportunities(account: AuthedMobileAccount) {
     const startOfToday = new Date();
     startOfToday.setUTCHours(0, 0, 0, 0);
+    const isAdmin = account.role === 'STAFF' || account.role === 'SUPER_ADMIN';
+    const roleFilter = !isAdmin
+      ? {
+          OR: [
+            { targetRoles: { has: account.role } },
+            { targetRoles: { has: 'ALL' } },
+            ...(account.role === 'FARMER' ? [{ targetRoles: { isEmpty: true } }] : []),
+          ],
+        }
+      : {};
     const list = await this.prisma.opportunity.findMany({
       where: {
-        status: 'PUBLISHED',
-        isActive: true,
-        OR: [{ deadline: null }, { deadline: { gte: startOfToday } }],
+        AND: [
+          {
+            status: 'PUBLISHED',
+            isActive: true,
+            OR: [{ deadline: null }, { deadline: { gte: startOfToday } }],
+          },
+          roleFilter,
+        ],
       },
       orderBy: [{ publishedAt: 'desc' }, { deadline: 'asc' }, { createdAt: 'desc' }],
       take: 100,

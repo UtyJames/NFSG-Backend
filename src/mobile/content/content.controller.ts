@@ -135,6 +135,20 @@ export class MobileContentController {
     return this.weather.forecast(lat, lng);
   }
 
+  @Get('weather/lga')
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
+  weatherForLga(
+    @Query('lga') lga?: string,
+    @Query('state') state?: string,
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
+  ) {
+    const fallbackLat = lat != null && lat !== '' ? parseFloat(lat) : undefined;
+    const fallbackLng = lng != null && lng !== '' ? parseFloat(lng) : undefined;
+    return this.weather.forecastForPlace(lga, state, fallbackLat, fallbackLng);
+  }
+
   @Get('market/prices')
   prices(
     @CurrentMobileAccount() a: AuthedMobileAccount,
@@ -161,8 +175,8 @@ export class MobileContentController {
   @Get('news')
   @AllowPendingAccount()
   @AllowIncompleteOnboarding()
-  news(@Query('page') page?: string) {
-    return this.content.news(Math.max(1, parseInt(page || '1', 10) || 1));
+  news(@CurrentMobileAccount() a: AuthedMobileAccount, @Query('page') page?: string) {
+    return this.content.news(Math.max(1, parseInt(page || '1', 10) || 1), 20, a);
   }
 
   @Get('news/:id')

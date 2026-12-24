@@ -323,8 +323,8 @@ export class MobileAdminController {
   }
 
   @Post('studio/audience-estimate')
-  audienceEstimate(@Body() body: { states?: string[]; commodities?: string[] }) {
-    return this.studio.estimateAudience(body?.states, body?.commodities);
+  audienceEstimate(@Body() body: { states?: string[]; commodities?: string[]; targetRoles?: string[] }) {
+    return this.studio.estimateAudience(body?.states, body?.commodities, body?.targetRoles);
   }
 
   @Get('announcements')

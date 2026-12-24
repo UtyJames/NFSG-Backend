@@ -31,6 +31,10 @@ export class WardAgentController {
     return this.svc.dashboard(a);
   }
   @AllowPendingAccount()
+  @Get('operations') operations(@CurrentMobileAccount() a: AuthedMobileAccount) {
+    return this.svc.operations(a);
+  }
+  @AllowPendingAccount()
   @Get('farmers') farmers(@CurrentMobileAccount() a: AuthedMobileAccount, @Query() q: PageQueryDto) {
     return this.svc.farmers(a, q);
   }

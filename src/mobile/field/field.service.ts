@@ -448,11 +448,260 @@ export class WardAgentService {
         state: agent.state,
         lga: agent.lgaJurisdiction,
         ward: agent.ward,
+        joinedAt: agent.createdAt.toISOString(),
       },
       stats: { totalFarmers, pendingVerifications: pendingFarms, completedVisits, visitsThisWeek },
       attention: { overdueVerifications: staleFarms, farmersMissingId: missingId },
       verificationQueue: queue,
       recentVisits,
+    };
+  }
+
+  /**
+   * My Operations summary, gamified field stats, next scheduled mission, and live LGA/State Leaderboard.
+   */
+  async operations(account: AuthedMobileAccount) {
+    const agent = account.wardAgent;
+    if (!agent) {
+      return {
+        agent: {
+          id: account.id,
+          agentId: 'PENDING',
+          fullName: account.fullName || 'Ward Agent',
+          ward: null,
+          lga: account.lga || '',
+          state: account.state || '',
+          avatarUrl: account.avatarUrl ?? null,
+          joinedAt: account.createdAt.toISOString(),
+        },
+        stats: {
+          completedActivities: 0,
+          verifiedFarms: 0,
+          completedVisits: 0,
+          totalPhotos: 0,
+          totalFarmers: 0,
+          successfulOperations: 0,
+          score: 0,
+        },
+        nextActivity: null,
+        leaderboard: {
+          scopeLabel: account.lga ? `${account.lga} LGA` : account.state || 'NFSG',
+          myRank: 1,
+          totalAgents: 1,
+          entries: [],
+        },
+      };
+    }
+
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const [
+      completedActivities,
+      verifiedFarms,
+      completedVisits,
+      totalFarmers,
+      myBookings,
+      myVisitsForPhotos,
+      upcomingBooking,
+      lgaPeers,
+    ] = await Promise.all([
+      this.prisma.visitBooking.count({
+        where: { wardAgentId: agent.id, status: 'COMPLETED' },
+      }),
+      this.prisma.farm.count({
+        where: { mappedByAgentId: agent.id, status: 'VERIFIED' },
+      }),
+      this.prisma.fieldVisit.count({
+        where: { wardAgentId: agent.id },
+      }),
+      agent.lgaJurisdiction
+        ? this.prisma.farmer.count({ where: this.lgaScope(account) })
+        : Promise.resolve(0),
+      this.prisma.visitBooking.findMany({
+        where: { wardAgentId: agent.id },
+        select: { photos: true },
+        take: 100,
+      }),
+      this.prisma.fieldVisit.findMany({
+        where: { wardAgentId: agent.id },
+        select: { photos: true },
+        take: 100,
+      }),
+      this.prisma.visitBooking.findFirst({
+        where: {
+          wardAgentId: agent.id,
+          status: { in: ['ACCEPTED', 'PROPOSED'] },
+          scheduledDate: { gte: startOfToday },
+        },
+        orderBy: [{ scheduledDate: 'asc' }],
+        include: {
+          farmer: { select: { fullName: true } },
+        },
+      }),
+      agent.lgaJurisdiction
+        ? this.prisma.wardAgent.findMany({
+            where: {
+              state: ieq(agent.state),
+              lgaJurisdiction: ieq(agent.lgaJurisdiction),
+              status: { in: ['APPROVED', 'PENDING'] },
+            },
+            select: {
+              id: true,
+              agentId: true,
+              fullName: true,
+              ward: true,
+              lgaJurisdiction: true,
+              state: true,
+              createdAt: true,
+              mobileAccount: { select: { avatarUrl: true } },
+            },
+            take: 60,
+          })
+        : Promise.resolve([]),
+    ]);
+
+    let peers = lgaPeers;
+    let scopeLabel = agent.lgaJurisdiction ? `${agent.lgaJurisdiction} LGA` : agent.state || 'NFSG';
+    if (peers.length <= 1 && agent.state) {
+      const statePeers = await this.prisma.wardAgent.findMany({
+        where: {
+          state: ieq(agent.state),
+          status: { in: ['APPROVED', 'PENDING'] },
+        },
+        select: {
+          id: true,
+          agentId: true,
+          fullName: true,
+          ward: true,
+          lgaJurisdiction: true,
+          state: true,
+          createdAt: true,
+          mobileAccount: { select: { avatarUrl: true } },
+        },
+        take: 60,
+      });
+      if (statePeers.length > peers.length) {
+        peers = statePeers;
+        scopeLabel = `${agent.state} State`;
+      }
+    }
+
+    if (!peers.some((p) => p.id === agent.id)) {
+      peers.push({
+        id: agent.id,
+        agentId: agent.agentId,
+        fullName: agent.fullName,
+        ward: agent.ward,
+        lgaJurisdiction: agent.lgaJurisdiction,
+        state: agent.state,
+        createdAt: agent.createdAt,
+        mobileAccount: { avatarUrl: account.avatarUrl ?? null },
+      });
+    }
+
+    const peerIds = peers.map((p) => p.id);
+    const [peerBookingCounts, peerVerifiedFarmCounts, peerVisitCounts] = await Promise.all([
+      this.prisma.visitBooking.groupBy({
+        by: ['wardAgentId'],
+        where: { wardAgentId: { in: peerIds }, status: 'COMPLETED' },
+        _count: { _all: true },
+      }),
+      this.prisma.farm.groupBy({
+        by: ['mappedByAgentId'],
+        where: { mappedByAgentId: { in: peerIds }, status: 'VERIFIED' },
+        _count: { _all: true },
+      }),
+      this.prisma.fieldVisit.groupBy({
+        by: ['wardAgentId'],
+        where: { wardAgentId: { in: peerIds } },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const bookingMap = new Map(peerBookingCounts.map((r) => [r.wardAgentId, r._count._all]));
+    const farmMap = new Map(
+      peerVerifiedFarmCounts
+        .filter((r) => !!r.mappedByAgentId)
+        .map((r) => [r.mappedByAgentId as string, r._count._all]),
+    );
+    const visitMap = new Map(peerVisitCounts.map((r) => [r.wardAgentId, r._count._all]));
+
+    const rankedEntries = peers
+      .map((p) => {
+        const compAct = bookingMap.get(p.id) ?? 0;
+        const verFarms = farmMap.get(p.id) ?? 0;
+        const visits = visitMap.get(p.id) ?? 0;
+        const successfulOps = compAct + verFarms;
+        const score = compAct * 25 + verFarms * 20 + visits * 10;
+        return {
+          id: p.id,
+          agentId: p.agentId,
+          fullName: p.fullName,
+          ward: p.ward ?? null,
+          lga: p.lgaJurisdiction,
+          avatarUrl: p.mobileAccount?.avatarUrl ?? null,
+          joinedAt: p.createdAt.toISOString(),
+          completedActivities: compAct,
+          verifiedFarms: verFarms,
+          completedVisits: visits,
+          successfulOperations: successfulOps,
+          score,
+          isCurrentUser: p.id === agent.id,
+        };
+      })
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (b.successfulOperations !== a.successfulOperations) {
+          return b.successfulOperations - a.successfulOperations;
+        }
+        return new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime();
+      })
+      .map((entry, idx) => ({ position: idx + 1, ...entry }));
+
+    const myEntry = rankedEntries.find((e) => e.isCurrentUser);
+    const totalPhotos =
+      myBookings.reduce((sum, b) => sum + readJsonArray<string>(b.photos).length, 0) +
+      myVisitsForPhotos.reduce((sum, v) => sum + readJsonArray<string>(v.photos).length, 0);
+
+    const successfulOperations = completedActivities + verifiedFarms;
+    const score = completedActivities * 25 + verifiedFarms * 20 + completedVisits * 10;
+
+    return {
+      agent: {
+        id: agent.id,
+        agentId: agent.agentId,
+        fullName: agent.fullName,
+        ward: agent.ward ?? null,
+        lga: agent.lgaJurisdiction,
+        state: agent.state,
+        avatarUrl: account.avatarUrl ?? null,
+        joinedAt: agent.createdAt.toISOString(),
+      },
+      stats: {
+        completedActivities,
+        verifiedFarms,
+        completedVisits,
+        totalPhotos,
+        totalFarmers,
+        successfulOperations,
+        score,
+      },
+      nextActivity: upcomingBooking
+        ? {
+            id: upcomingBooking.id,
+            activityName: upcomingBooking.activityName,
+            scheduledDate: upcomingBooking.scheduledDate.toISOString(),
+            timeSlot: upcomingBooking.timeSlot ?? null,
+            farmerName: upcomingBooking.farmer?.fullName || 'Farmer',
+          }
+        : null,
+      leaderboard: {
+        scopeLabel,
+        myRank: myEntry?.position ?? 1,
+        totalAgents: rankedEntries.length,
+        entries: rankedEntries.slice(0, 25),
+      },
     };
   }
 

@@ -133,20 +133,58 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
 
   // ── Audience Targeting & Broadcasting ──────────────────────────────────────
 
-  private async resolveFarmerAccounts(eligibility?: Record<string, any> | null) {
+  private normalizeTargetRoles(raw?: unknown): string[] {
+    const allowed = new Set([
+      'FARMER',
+      'WARD_AGENT',
+      'LGA_COORDINATOR',
+      'SUPPLIER',
+      'DISTRIBUTOR',
+      'AGRO_DEALER',
+      'OFF_TAKER',
+      'ALL',
+    ]);
+    if (!Array.isArray(raw)) return ['FARMER'];
+    const cleaned = Array.from(
+      new Set(
+        raw
+          .map((r) => String(r || '').trim().toUpperCase())
+          .filter((r) => allowed.has(r)),
+      ),
+    );
+    if (!cleaned.length) return ['FARMER'];
+    if (cleaned.includes('ALL')) return ['ALL'];
+    return cleaned;
+  }
+
+  private async resolveTargetAccounts(
+    targetRolesRaw?: unknown,
+    eligibility?: Record<string, any> | null,
+  ) {
+    const targetRoles = this.normalizeTargetRoles(targetRolesRaw);
+    const allRoles = [
+      'FARMER',
+      'WARD_AGENT',
+      'LGA_COORDINATOR',
+      'SUPPLIER',
+      'DISTRIBUTOR',
+      'AGRO_DEALER',
+      'OFF_TAKER',
+    ];
+    const roleList = targetRoles.includes('ALL') ? allRoles : targetRoles;
+
     const accounts = await this.prisma.mobileAccount.findMany({
       where: {
-        role: 'FARMER',
+        role: { in: roleList as any },
         status: { notIn: ['SUSPENDED', 'DELETED'] },
       },
       select: {
         id: true,
-        farmer: {
-          select: {
-            state: true,
-            commodity: true,
-          },
-        },
+        role: true,
+        state: true,
+        farmer: { select: { state: true, commodity: true } },
+        wardAgent: { select: { state: true } },
+        lgaCoordinator: { select: { state: true } },
       },
     });
 
@@ -157,32 +195,58 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
       ? eligibility.commodities.map((c: string) => c.trim().toLowerCase()).filter(Boolean)
       : [];
 
-    if (!states.length && !commodities.length) {
-      return { totalFarmers: accounts.length, matchedAccountIds: accounts.map((a) => a.id) };
-    }
+    const matched = !states.length && !commodities.length
+      ? accounts
+      : accounts.filter((a) => {
+          const userState = (
+            a.farmer?.state ||
+            a.wardAgent?.state ||
+            a.lgaCoordinator?.state ||
+            a.state ||
+            ''
+          )
+            .trim()
+            .toLowerCase();
+          const stateOk = !states.length || !userState || states.includes(userState);
+          if (a.role !== 'FARMER') {
+            return stateOk;
+          }
+          const f = a.farmer;
+          if (!f) return stateOk;
+          const cropOk =
+            !commodities.length || commodities.includes((f.commodity || '').trim().toLowerCase());
+          return stateOk && cropOk;
+        });
 
-    const matched = accounts.filter((a) => {
-      const f = a.farmer;
-      if (!f) return true; // Farmers without completed profile still receive open updates unless strict
-      const stateOk = !states.length || states.includes((f.state || '').trim().toLowerCase());
-      const cropOk = !commodities.length || commodities.includes((f.commodity || '').trim().toLowerCase());
-      return stateOk && cropOk;
-    });
+    const matchedFarmers = matched.filter((a) => a.role === 'FARMER').length;
+    const matchedWardAgents = matched.filter((a) => a.role === 'WARD_AGENT').length;
+    const matchedCoordinators = matched.filter((a) => a.role === 'LGA_COORDINATOR').length;
 
     return {
-      totalFarmers: accounts.length,
+      totalAudience: accounts.length,
+      totalFarmers: accounts.filter((a) => a.role === 'FARMER').length,
       matchedAccountIds: matched.map((a) => a.id),
+      matchedFarmers,
+      matchedWardAgents,
+      matchedCoordinators,
+      targetRoles,
     };
   }
 
-  async estimateAudience(states?: string[], commodities?: string[]) {
-    const { totalFarmers, matchedAccountIds } = await this.resolveFarmerAccounts({
+  async estimateAudience(states?: string[], commodities?: string[], targetRoles?: string[]) {
+    const res = await this.resolveTargetAccounts(targetRoles, {
       states: states?.filter(Boolean),
       commodities: commodities?.filter(Boolean),
     });
     return {
-      totalFarmers,
-      matchedFarmers: matchedAccountIds.length,
+      totalAudience: res.totalAudience,
+      matchedAudience: res.matchedAccountIds.length,
+      totalFarmers: res.totalFarmers,
+      matchedFarmers: res.matchedAccountIds.length,
+      matchedFarmerCount: res.matchedFarmers,
+      matchedWardAgents: res.matchedWardAgents,
+      matchedCoordinators: res.matchedCoordinators,
+      targetRoles: res.targetRoles,
     };
   }
 
@@ -192,8 +256,12 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
     type: string;
     data: Record<string, any>;
     eligibility?: Record<string, any> | null;
+    targetRoles?: string[] | null;
   }) {
-    const { matchedAccountIds } = await this.resolveFarmerAccounts(params.eligibility);
+    const { matchedAccountIds } = await this.resolveTargetAccounts(
+      params.targetRoles,
+      params.eligibility,
+    );
     if (!matchedAccountIds.length) return { notifiedCount: 0 };
 
     // 1. Persist in-app notifications in bulk so farmers see them immediately in the Bell tab
@@ -326,6 +394,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
         publishedAt: isPublished ? now : null,
         authorId,
         isActive: body.isActive !== undefined ? Boolean(body.isActive) : status !== 'ARCHIVED',
+        targetRoles: this.normalizeTargetRoles(body.targetRoles),
         notifyFarmers: body.notifyFarmers !== undefined ? Boolean(body.notifyFarmers) : true,
         reminderFrequency,
         reminderIntervalHours,
@@ -341,6 +410,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
         body: `${created.provider} — ${created.summary}`,
         type: 'OPPORTUNITY',
         eligibility: (created.eligibility as Record<string, any>) || null,
+        targetRoles: created.targetRoles,
         data: {
           kind: 'OPPORTUNITY',
           opportunityId: created.id,
@@ -427,6 +497,9 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
         status: nextStatus,
         publishedAt: !wasPublished && isNowPublished ? now : existing.publishedAt,
         isActive: body.isActive !== undefined ? Boolean(body.isActive) : nextStatus !== 'ARCHIVED',
+        ...(body.targetRoles !== undefined
+          ? { targetRoles: this.normalizeTargetRoles(body.targetRoles) }
+          : {}),
         ...(body.notifyFarmers !== undefined ? { notifyFarmers: Boolean(body.notifyFarmers) } : {}),
         reminderFrequency,
         reminderIntervalHours,
@@ -446,6 +519,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
         body: `${updated.provider} — ${updated.summary}`,
         type: 'OPPORTUNITY',
         eligibility: (updated.eligibility as Record<string, any>) || null,
+        targetRoles: updated.targetRoles,
         data: {
           kind: 'OPPORTUNITY',
           opportunityId: updated.id,
@@ -487,6 +561,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
       body: messageBody,
       type: 'OPPORTUNITY_REMINDER',
       eligibility: (opp.eligibility as Record<string, any>) || null,
+      targetRoles: opp.targetRoles,
       data: {
         kind: 'OPPORTUNITY',
         opportunityId: opp.id,
@@ -590,6 +665,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
         isPublished,
         publishedAt: isPublished ? now : null,
         authorId,
+        targetRoles: this.normalizeTargetRoles(body.targetRoles),
         notifyFarmers: body.notifyFarmers !== undefined ? Boolean(body.notifyFarmers) : true,
         reminderFrequency,
         reminderIntervalHours,
@@ -604,6 +680,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
         title: created.title,
         body: created.summary,
         type: 'NEWS',
+        targetRoles: created.targetRoles,
         data: {
           kind: 'NEWS',
           articleId: created.id,
@@ -676,6 +753,9 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
           : {}),
         isPublished: isNowPublished,
         publishedAt: !wasPublished && isNowPublished ? now : existing.publishedAt,
+        ...(body.targetRoles !== undefined
+          ? { targetRoles: this.normalizeTargetRoles(body.targetRoles) }
+          : {}),
         ...(body.notifyFarmers !== undefined ? { notifyFarmers: Boolean(body.notifyFarmers) } : {}),
         reminderFrequency,
         reminderIntervalHours,
@@ -694,6 +774,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
         title: updated.title,
         body: updated.summary,
         type: 'NEWS',
+        targetRoles: updated.targetRoles,
         data: {
           kind: 'NEWS',
           articleId: updated.id,
@@ -731,6 +812,7 @@ export class ContentStudioService implements OnModuleInit, OnModuleDestroy {
       title: `Reminder: ${article.title}`,
       body: messageBody,
       type: 'NEWS_REMINDER',
+      targetRoles: article.targetRoles,
       data: {
         kind: 'NEWS',
         articleId: article.id,

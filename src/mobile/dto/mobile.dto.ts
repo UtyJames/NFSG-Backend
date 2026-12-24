@@ -406,6 +406,7 @@ export class AnnouncementDto {
   @IsOptional() @IsArray() media?: any[];
   @IsOptional() @IsArray() links?: any[];
   @IsOptional() @IsBoolean() isPublished?: boolean;
+  @IsOptional() @IsArray() @IsString({ each: true }) targetRoles?: string[];
   @IsOptional() @IsBoolean() notifyFarmers?: boolean;
   @IsOptional() @IsBoolean() notifyNow?: boolean;
   @IsOptional() @IsIn(['NONE', 'DAILY', 'EVERY_3_DAYS', 'WEEKLY', 'BIWEEKLY', 'MONTHLY', 'CUSTOM']) reminderFrequency?: string;
@@ -429,6 +430,7 @@ export class OpportunityDto {
   @IsOptional() @IsString() deadline?: string;
   @IsOptional() @IsIn(['DRAFT', 'PUBLISHED', 'ARCHIVED']) status?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
+  @IsOptional() @IsArray() @IsString({ each: true }) targetRoles?: string[];
   @IsOptional() @IsBoolean() notifyFarmers?: boolean;
   @IsOptional() @IsBoolean() notifyNow?: boolean;
   @IsOptional() @IsIn(['NONE', 'DAILY', 'EVERY_3_DAYS', 'WEEKLY', 'BIWEEKLY', 'MONTHLY', 'CUSTOM']) reminderFrequency?: string;
