@@ -24,8 +24,8 @@ export class LookupDto {
   email?: string;
 
   @IsOptional()
-  @IsIn(['FARMER', 'WARD_AGENT', 'LGA_COORDINATOR', 'SUPPLIER', 'AGRO_DEALER', 'OFF_TAKER'])
-  role?: 'FARMER' | 'WARD_AGENT' | 'LGA_COORDINATOR' | 'SUPPLIER' | 'AGRO_DEALER' | 'OFF_TAKER';
+  @IsIn(['FARMER', 'WARD_AGENT', 'LGA_COORDINATOR', 'SUPPLIER', 'DISTRIBUTOR', 'AGRO_DEALER', 'OFF_TAKER'])
+  role?: 'FARMER' | 'WARD_AGENT' | 'LGA_COORDINATOR' | 'SUPPLIER' | 'DISTRIBUTOR' | 'AGRO_DEALER' | 'OFF_TAKER';
 }
 
 export class OtpRequestDto {
@@ -57,6 +57,7 @@ export const PUBLIC_REGISTRATION_ROLES = [
   'WARD_AGENT',
   'LGA_COORDINATOR',
   'SUPPLIER',
+  'DISTRIBUTOR',
   'AGRO_DEALER',
   'OFF_TAKER',
 ] as const;

@@ -5,7 +5,11 @@ import { MobileTokenService } from './common/mobile-token.service';
 import { MobileAuthGuard } from './common/mobile-auth.guard';
 import { SmsService } from './common/sms.service';
 import { MobileAuthService } from './auth/mobile-auth.service';
-import { MobileAuthController, MobileMeController } from './auth/mobile-auth.controller';
+import {
+  MobileAuthController,
+  MobileMeController,
+  PublicEmailOtpController,
+} from './auth/mobile-auth.controller';
 import { MobileFarmerService } from './farmer/mobile-farmer.service';
 import { MobileFarmerController } from './farmer/mobile-farmer.controller';
 import { LgaCoordinatorService, WardAgentService } from './field/field.service';
@@ -64,6 +68,7 @@ import { MobileWalletController } from './wallet/wallet.controller';
     MobileWalletService,
   ],
   controllers: [
+    PublicEmailOtpController,
     MobileAuthController,
     MobileMeController,
     MobileFarmerController,

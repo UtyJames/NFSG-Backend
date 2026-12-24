@@ -43,6 +43,9 @@ export class MobileFarmerService {
 
   /** New farmers (no existing record). Re-uses the existing registration service — it rejects duplicates. */
   async register(account: AuthedMobileAccount, dto: FarmerRegisterDto) {
+    if (!account.emailVerifiedAt || !account.email || account.email.endsWith('.invalid')) {
+      throw new ForbiddenException('Verify your email address with OTP before creating your farmer profile.');
+    }
     if (account.farmerId) throw new ConflictException('Your account is already linked to a registration');
     if (account.claimStatus !== 'NONE') {
       throw new ConflictException('A registration already exists for this number. Confirm ownership instead of registering again.');
@@ -56,11 +59,14 @@ export class MobileFarmerService {
       throw new BadRequestException('Enter your 11-digit mobile number starting with 0');
     }
     const normalized = normalizePhone(national);
-    const created = await this.farmers.register({
-      ...dto,
-      phoneNumber: national,
-      email: account.email,
-    } as any);
+    const created = await this.farmers.register(
+      {
+        ...dto,
+        phoneNumber: national,
+        email: account.email,
+      } as any,
+      { skipEmailOtpCheck: true, emailVerifiedAt: account.emailVerifiedAt },
+    );
     const farmer = await this.prisma.farmer.findUnique({ where: { memberId: created.memberId } });
     if (!farmer) throw new NotFoundException('Registration could not be loaded');
     const updated = await this.prisma.mobileAccount.update({

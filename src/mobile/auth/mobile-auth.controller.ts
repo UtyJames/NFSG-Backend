@@ -29,6 +29,25 @@ import { MobileAuthService } from './mobile-auth.service';
 export const clientIp = (req: Request) =>
   ((req.headers['x-forwarded-for'] as string) || '').split(',')[0].trim() || req.ip || 'unknown';
 
+@ApiTags('Public Email OTP')
+@Public()
+@Controller('public/email-otp')
+export class PublicEmailOtpController {
+  constructor(private auth: MobileAuthService) {}
+
+  @Post('request')
+  @ApiOperation({ summary: 'Send a 6-digit Email OTP before recording a public registration' })
+  requestEmailOtp(@Body() body: { email: string; role?: string }, @Req() req: Request) {
+    return this.auth.requestWebEmailOtp(body.email, clientIp(req));
+  }
+
+  @Post('verify')
+  @ApiOperation({ summary: 'Verify the 6-digit Email OTP and return a short-lived emailVerificationToken' })
+  verifyEmailOtp(@Body() body: { challengeId: string; code: string }, @Req() req: Request) {
+    return this.auth.verifyWebEmailOtp(body.challengeId, body.code, clientIp(req));
+  }
+}
+
 @ApiTags('Mobile Auth')
 @Public()
 @Controller('mobile/auth')

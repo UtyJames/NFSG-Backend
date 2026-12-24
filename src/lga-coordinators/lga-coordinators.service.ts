@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { RegisterLgaCoordinatorDto } from './dto/lga-coordinator.dto';
 import { generateLgaCoordinatorId, generateVerificationCode } from '../common/utils/id.util';
+import { verifyWebEmailOtpToken } from '../common/utils/web-email-otp.util';
 
 @Injectable()
 export class LgaCoordinatorsService {
@@ -12,6 +13,8 @@ export class LgaCoordinatorsService {
   ) {}
 
   async register(dto: RegisterLgaCoordinatorDto) {
+    const verifiedEmail = verifyWebEmailOtpToken(dto.emailVerificationToken, dto.email);
+
     // Check duplicate by NIN or phone
     const existing = await this.prisma.lgaCoordinator.findFirst({
       where: {
@@ -33,7 +36,7 @@ export class LgaCoordinatorsService {
         verificationCode,
         fullName: dto.fullName,
         phoneNumber: dto.phoneNumber,
-        email: dto.email,
+        email: verifiedEmail,
         nin: dto.nin,
         appointmentSlipRef: dto.appointmentSlipRef,
         state: dto.state,

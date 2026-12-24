@@ -33,4 +33,8 @@ export class RegisterDistributorDto {
   @IsOptional()
   @IsString()
   naidaCertificateUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  emailVerificationToken?: string;
 }

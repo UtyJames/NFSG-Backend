@@ -35,6 +35,7 @@ import {
 import { SmsService } from '../common/sms.service';
 import { CompleteOnboardingDto, LookupDto, PinLoginDto, PublicRegistrationRole, RegisterStartDto } from '../dto/mobile.dto';
 import { generateId, generateVerificationCode } from '../../common/utils/id.util';
+import { signWebEmailOtpToken } from '../../common/utils/web-email-otp.util';
 import { evaluateOnboarding } from './onboarding';
 import { buildSession } from './session.builder';
 
@@ -142,7 +143,7 @@ export class MobileAuthService {
     excludeAccountId?: string | null,
   ): Promise<boolean> {
     const emailEq = { equals: email, mode: 'insensitive' as const };
-    const [account, farmer, adminUser, wardAgent, lgaCoordinator, supplier, agroDealer, offTaker] =
+    const [account, farmer, adminUser, wardAgent, lgaCoordinator, supplier, distributor, agroDealer, offTaker] =
       await Promise.all([
         this.prisma.mobileAccount.findFirst({
           where: {
@@ -164,6 +165,7 @@ export class MobileAuthService {
         this.prisma.wardAgent.findFirst({ where: { email: emailEq }, select: { id: true } }),
         this.prisma.lgaCoordinator.findFirst({ where: { email: emailEq }, select: { id: true } }),
         this.prisma.supplier.findFirst({ where: { email: emailEq }, select: { id: true } }),
+        this.prisma.distributor.findFirst({ where: { email: emailEq }, select: { id: true } }),
         this.prisma.agroDealer.findFirst({ where: { email: emailEq }, select: { id: true } }),
         this.prisma.offTaker.findFirst({ where: { officialEmail: emailEq }, select: { id: true } }),
       ]);
@@ -174,6 +176,7 @@ export class MobileAuthService {
       wardAgent ||
       lgaCoordinator ||
       supplier ||
+      distributor ||
       agroDealer ||
       offTaker
     );
@@ -330,6 +333,8 @@ export class MobileAuthService {
         return !!m.lgaCoordinator || m.account?.role === 'LGA_COORDINATOR' || m.account?.intendedRole === 'LGA_COORDINATOR';
       case 'SUPPLIER':
         return !!m.supplier || m.account?.role === 'SUPPLIER' || m.account?.intendedRole === 'SUPPLIER';
+      case 'DISTRIBUTOR':
+        return !!m.distributor || m.account?.role === 'DISTRIBUTOR' || m.account?.intendedRole === 'DISTRIBUTOR';
       case 'AGRO_DEALER':
         return !!m.agroDealer || m.account?.role === 'AGRO_DEALER' || m.account?.intendedRole === 'AGRO_DEALER';
       case 'OFF_TAKER':
@@ -349,6 +354,8 @@ export class MobileAuthService {
         return 'LGA coordinator';
       case 'SUPPLIER':
         return 'supplier';
+      case 'DISTRIBUTOR':
+        return 'distributor';
       case 'AGRO_DEALER':
         return 'agro-dealer';
       case 'OFF_TAKER':
@@ -366,6 +373,8 @@ export class MobileAuthService {
         return m.lgaCoordinator?.email || m.account?.email || null;
       case 'SUPPLIER':
         return m.supplier?.email || m.account?.email || null;
+      case 'DISTRIBUTOR':
+        return m.distributor?.email || m.account?.email || null;
       case 'AGRO_DEALER':
         return m.agroDealer?.email || m.account?.email || null;
       case 'OFF_TAKER':
@@ -750,17 +759,10 @@ export class MobileAuthService {
     const smsDelivery = false;
     const emailSource: 'SMS' | 'USER_PROVIDED' = 'USER_PROVIDED';
 
-    // Reject duplicate registration before sending an OTP if a verified mobile
-    // account already owns this email address.
-    const existingVerifiedAccount = await this.prisma.mobileAccount.findFirst({
-      where: {
-        email: { equals: email, mode: 'insensitive' },
-        deletedAt: null,
-        emailVerifiedAt: { not: null },
-      },
-      select: { id: true },
-    });
-    if (existingVerifiedAccount) {
+    // Reject duplicate registration before sending an OTP if any account or role
+    // record already owns this email address.
+    const emailAlreadyTaken = await this.isEmailTakenByOtherAccount(email);
+    if (emailAlreadyTaken) {
       throw new ConflictException(
         'An NFSG account with this email already exists. Please sign in instead.',
       );
@@ -898,6 +900,154 @@ export class MobileAuthService {
       resendIn: cooldownS,
       role: dto.role,
       ...(this.devEcho() ? { devCode: code, devNotice: 'MOBILE_OTP_DEV_ECHO is enabled (non-production only)' } : {}),
+    };
+  }
+
+  // ── 2c. Public Web Registration Email OTP (must verify before recording user) ──
+
+  async requestWebEmailOtp(rawEmail: string, ip: string) {
+    this.lookupLimiter.check(`ip:${ip}`);
+    const email = this.parseEmail(rawEmail);
+    this.otpRequestLimiter.check(`ip:${ip}`);
+    this.otpRequestLimiter.check(`web:${email}`);
+
+    const ttlMin = this.otpTtlMin;
+    const cooldownS = this.otpResendCooldownS;
+    const maxSends = this.otpMaxSendsPerHour;
+    const maxAttempts = this.otpMaxAttempts;
+
+    const hourAgo = new Date(Date.now() - 3600_000);
+    const recent = await this.prisma.mobileOtpChallenge.findMany({
+      where: {
+        identifier: email,
+        purpose: 'WEB_REGISTER',
+        createdAt: { gte: hourAgo },
+        OR: [{ deliveryStatus: null }, { deliveryStatus: { not: 'FAILED' } }],
+      },
+      orderBy: { lastSentAt: 'desc' },
+    });
+    const sends = recent.reduce((s, c) => s + c.sendCount, 0);
+    if (sends >= maxSends) {
+      throw new HttpException('Too many codes requested. Please try again in an hour.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const last = recent[0];
+    if (last) {
+      const wait = cooldownS - Math.floor((Date.now() - last.lastSentAt.getTime()) / 1000);
+      if (wait > 0) {
+        throw new HttpException(
+          { message: `Please wait ${wait}s before requesting another code.`, retryAfter: wait },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    }
+
+    await this.prisma.mobileOtpChallenge.updateMany({
+      where: { identifier: email, purpose: 'WEB_REGISTER', consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+
+    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const challenge = await this.prisma.mobileOtpChallenge.create({
+      data: {
+        identifierType: 'EMAIL',
+        identifier: email,
+        email,
+        emailSource: 'USER_PROVIDED',
+        purpose: 'WEB_REGISTER',
+        codeHash: 'pending',
+        expiresAt: new Date(Date.now() + ttlMin * 60_000),
+        maxAttempts,
+        ipAddress: ip?.slice(0, 64),
+      },
+    });
+    await this.prisma.mobileOtpChallenge.update({
+      where: { id: challenge.id },
+      data: { codeHash: this.hashCode(challenge.id, code) },
+    });
+
+    const emailResult = await this.mail.sendMobileOtpDetailed({
+      email,
+      code,
+      expiresInMinutes: ttlMin,
+      challengeId: challenge.id,
+      purpose: 'REGISTER',
+    });
+    await this.prisma.mobileOtpChallenge.update({
+      where: { id: challenge.id },
+      data: {
+        deliveryProvider: emailResult.provider,
+        deliveryStatus: !emailResult.ok && this.devEcho() ? 'DEV_ECHO' : emailResult.status,
+        deliveryError: emailResult.error ?? null,
+        deliveryAttemptedAt: emailResult.attemptedAt,
+        deliveryCompletedAt: emailResult.completedAt,
+      },
+    });
+    if (!emailResult.ok && !this.devEcho()) {
+      await this.prisma.mobileOtpChallenge.update({
+        where: { id: challenge.id },
+        data: { consumedAt: new Date() },
+      });
+      throw new ServiceUnavailableException(
+        'We could not send the verification email right now. Please try again shortly.',
+      );
+    }
+
+    return {
+      challengeId: challenge.id,
+      maskedEmail: maskEmail(email),
+      expiresIn: ttlMin * 60,
+      resendIn: cooldownS,
+      ...(this.devEcho() ? { devCode: code } : {}),
+    };
+  }
+
+  async verifyWebEmailOtp(challengeId: string, code: string, ip: string) {
+    this.verifyLimiter.check(`ip:${ip}`);
+    const cleanCode = (code || '').replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      throw new BadRequestException('Enter the 6-digit verification code sent to your email.');
+    }
+    const ch = await this.prisma.mobileOtpChallenge.findUnique({ where: { id: challengeId } });
+    if (!ch || ch.purpose !== 'WEB_REGISTER' || ch.consumedAt) {
+      throw new UnauthorizedException('This code is no longer valid. Request a new one.');
+    }
+    if (ch.expiresAt < new Date()) {
+      throw new UnauthorizedException('This code has expired. Request a new one.');
+    }
+    if (ch.attempts >= ch.maxAttempts) {
+      throw new UnauthorizedException('Too many incorrect attempts. Request a new code.');
+    }
+
+    const expected = Buffer.from(ch.codeHash, 'hex');
+    const actual = Buffer.from(this.hashCode(ch.id, cleanCode), 'hex');
+    const ok = expected.length === actual.length && timingSafeEqual(expected, actual);
+    if (!ok) {
+      const updated = await this.prisma.mobileOtpChallenge.update({
+        where: { id: ch.id },
+        data: { attempts: { increment: 1 } },
+      });
+      const left = updated.maxAttempts - updated.attempts;
+      throw new UnauthorizedException(
+        left > 0
+          ? `Incorrect code. ${left} attempt${left === 1 ? '' : 's'} remaining.`
+          : 'Too many incorrect attempts. Request a new code.',
+      );
+    }
+
+    const consumed = await this.prisma.mobileOtpChallenge.updateMany({
+      where: { id: ch.id, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    if (consumed.count !== 1) {
+      throw new UnauthorizedException('This code is no longer valid. Request a new one.');
+    }
+
+    const verifiedEmail = this.parseEmail(ch.email);
+    const emailVerificationToken = signWebEmailOtpToken(verifiedEmail);
+    return {
+      verified: true,
+      email: verifiedEmail,
+      emailVerificationToken,
     };
   }
 
@@ -1051,11 +1201,10 @@ export class MobileAuthService {
       // an attacker from locking the real owner out of their own number.
       const phoneInUse = identifierType === 'PHONE' && this.phoneMatchesAnyRecord(m);
       const storePhone = identifierType === 'PHONE' && (smsVerified || !phoneInUse);
-      const emailForAccount =
-        verifiedEmail || (recordVerified ? recordEmail : null) || '';
-      if (!emailForAccount && !smsVerified) {
+      const emailForAccount = verifiedEmail || (recordVerified ? recordEmail : null) || '';
+      if (!emailForAccount || smsVerified) {
         throw new BadRequestException(
-          'Add an email address to finish creating your NFSG account, then request a new code.',
+          'Verify your email address with a 6-digit Email OTP code before creating an NFSG account.',
         );
       }
       account = await this.createAccount(
@@ -1458,6 +1607,33 @@ export class MobileAuthService {
             data: {
               ...accountBase,
               supplierId: supplier.id,
+              claimStatus: 'VERIFIED',
+              status: 'PENDING_APPROVAL',
+            },
+            include: mobileAccountInclude,
+          });
+        }
+
+        if (registrationDraft.role === 'DISTRIBUTOR') {
+          const distributor = await this.prisma.distributor.create({
+            data: {
+              distributorId: generateId('NFSG-DIST'),
+              verificationCode: generateVerificationCode(),
+              name: registrationDraft.fullName,
+              companyName: registrationDraft.fullName,
+              phoneNumber: draftPhone || registrationDraft.phoneNumber,
+              email: registrationDraft.email,
+              storeAddress: '',
+              state: registrationDraft.state,
+              lgaCovered: registrationDraft.lga,
+              rcNumber: '',
+              status: 'PENDING',
+            },
+          });
+          return await this.prisma.mobileAccount.create({
+            data: {
+              ...accountBase,
+              distributorId: distributor.id,
               claimStatus: 'VERIFIED',
               status: 'PENDING_APPROVAL',
             },

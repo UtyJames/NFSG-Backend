@@ -4,6 +4,7 @@ import { MailService } from '../mail/mail.service';
 import { UploadService } from '../upload/upload.service';
 import { RegisterSupplierDto } from './dto/supplier.dto';
 import { generateSupplierId, generateVerificationCode } from '../common/utils/id.util';
+import { verifyWebEmailOtpToken } from '../common/utils/web-email-otp.util';
 
 @Injectable()
 export class SuppliersService {
@@ -14,6 +15,8 @@ export class SuppliersService {
   ) {}
 
   async register(dto: RegisterSupplierDto, file?: Express.Multer.File) {
+    const verifiedEmail = verifyWebEmailOtpToken(dto.emailVerificationToken, dto.email);
+
     // Enforce unique RC number
     const existing = await this.prisma.supplier.findFirst({
       where: { rcNumber: dto.rcNumber },
@@ -40,7 +43,7 @@ export class SuppliersService {
         verificationCode,
         repName: dto.repName,
         phoneNumber: dto.phoneNumber,
-        email: dto.email,
+        email: verifiedEmail,
         nin: dto.nin,
         companyName: dto.companyName,
         rcNumber: dto.rcNumber,

@@ -4,6 +4,7 @@ import { MailService } from '../mail/mail.service';
 import { RegisterFarmerDto } from './dto/farmer.dto';
 import { RegistrationStatus } from '@prisma/client';
 import { generateId, generateVerificationCode } from '../common/utils/id.util';
+import { verifyWebEmailOtpToken } from '../common/utils/web-email-otp.util';
 
 // Prisma unique-constraint error code
 const PRISMA_UNIQUE_VIOLATION = 'P2002';
@@ -15,7 +16,14 @@ export class FarmersService {
     private mail: MailService,
   ) {}
 
-  async register(dto: RegisterFarmerDto) {
+  async register(
+    dto: RegisterFarmerDto,
+    opts?: { skipEmailOtpCheck?: boolean; emailVerifiedAt?: Date | null },
+  ) {
+    const verifiedEmail = opts?.skipEmailOtpCheck
+      ? (dto.email || '').trim().toLowerCase() || null
+      : verifyWebEmailOtpToken(dto.emailVerificationToken, dto.email);
+
     // Check for duplicate registration by phone number
     const existing = await this.prisma.farmer.findFirst({
       where: { phoneNumber: dto.phoneNumber },
@@ -43,7 +51,8 @@ export class FarmersService {
             gender: dto.gender ?? null,
             dateOfBirth: dto.dateOfBirth ?? null,
             phoneNumber: dto.phoneNumber,
-            email: dto.email ?? null,
+            email: verifiedEmail,
+            emailVerifiedAt: verifiedEmail ? (opts?.emailVerifiedAt ?? new Date()) : null,
             nin: dto.nin ?? null,
             vin: dto.vin ?? null,
             state: dto.state,
@@ -87,7 +96,7 @@ export class FarmersService {
           (err?.meta?.target as string[])?.includes('memberId');
 
         if (isUniqueViolation && attempt < MAX_RETRIES) {
-          // Collision on memberId — regenerate and retry
+          // Collision on memberId â€” regenerate and retry
           continue;
         }
 

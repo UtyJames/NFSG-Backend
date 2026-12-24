@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { RegisterWardAgentDto } from './dto/ward-agent.dto';
 import { generateVerificationCode } from '../common/utils/id.util';
+import { verifyWebEmailOtpToken } from '../common/utils/web-email-otp.util';
 
 function generateWardAgentId(year: number = new Date().getFullYear()): string {
   const rand = Math.floor(1000 + Math.random() * 9000);
@@ -17,6 +18,8 @@ export class WardAgentsService {
   ) {}
 
   async register(dto: RegisterWardAgentDto) {
+    const verifiedEmail = verifyWebEmailOtpToken(dto.emailVerificationToken, dto.email);
+
     // Check duplicate by NIN or phone
     const existing = await this.prisma.wardAgent.findFirst({
       where: {
@@ -38,7 +41,7 @@ export class WardAgentsService {
         verificationCode,
         fullName: dto.fullName,
         phoneNumber: dto.phoneNumber,
-        email: dto.email,
+        email: verifiedEmail,
         nin: dto.nin,
         appointmentSlipRef: dto.appointmentSlipRef,
         state: dto.state,

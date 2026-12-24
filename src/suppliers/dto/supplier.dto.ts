@@ -62,5 +62,9 @@ export class RegisterSupplierDto {
   @IsOptional()
   @IsString()
   fissCertificateUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  emailVerificationToken?: string;
 }
 

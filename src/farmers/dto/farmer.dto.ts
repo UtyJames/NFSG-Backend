@@ -26,6 +26,10 @@ export class RegisterFarmerDto {
 
   @IsOptional()
   @IsString()
+  emailVerificationToken?: string;
+
+  @IsOptional()
+  @IsString()
   nin?: string;
 
   @IsOptional()
@@ -81,6 +85,10 @@ export class UpdateFarmerDto {
   @IsOptional()
   @IsString()
   email?: string;
+
+  @IsOptional()
+  @IsString()
+  emailVerificationToken?: string;
 
   @IsOptional()
   @IsString()

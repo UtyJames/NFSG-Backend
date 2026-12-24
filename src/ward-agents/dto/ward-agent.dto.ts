@@ -40,4 +40,8 @@ export class RegisterWardAgentDto {
   @IsString()
   @IsNotEmpty({ message: 'Enter the name of the person or body that recommended you.' })
   recommendedBy: string;
+
+  @IsOptional()
+  @IsString()
+  emailVerificationToken?: string;
 }
