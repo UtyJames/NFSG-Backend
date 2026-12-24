@@ -232,6 +232,8 @@ export class AdminService {
             { contactName: { contains: filter.search, mode: 'insensitive' } },
             { offTakerId: { contains: filter.search, mode: 'insensitive' } },
             { phoneNumber: { contains: filter.search } },
+            { officialEmail: { contains: filter.search, mode: 'insensitive' } },
+            { cacNumber: { contains: filter.search, mode: 'insensitive' } },
           ];
         }
         return this.prisma.offTaker.count({ where });
@@ -355,9 +357,36 @@ export class AdminService {
             { contactName: { contains: filter.search, mode: 'insensitive' } },
             { offTakerId: { contains: filter.search, mode: 'insensitive' } },
             { phoneNumber: { contains: filter.search } },
+            { officialEmail: { contains: filter.search, mode: 'insensitive' } },
+            { cacNumber: { contains: filter.search, mode: 'insensitive' } },
           ];
         }
-        return this.prisma.offTaker.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+        return this.prisma.offTaker.findMany({
+          where,
+          skip,
+          take,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            warehouses: {
+              select: { id: true, name: true, state: true, lga: true },
+              orderBy: { createdAt: 'asc' },
+            },
+            commodityRequirements: {
+              select: { id: true, commodity: true, requiredQuantity: true, unit: true, deliveryPeriod: true },
+              orderBy: { createdAt: 'asc' },
+            },
+            mobileAccount: {
+              select: { id: true, status: true, onboardingCompletedAt: true, lastLoginAt: true },
+            },
+            _count: {
+              select: {
+                warehouses: true,
+                commodityRequirements: true,
+                procurementRequests: true,
+              },
+            },
+          },
+        });
       }
       default:
         return [];
@@ -397,7 +426,20 @@ export class AdminService {
           include: {
             warehouses: { orderBy: { createdAt: 'asc' } },
             commodityRequirements: { orderBy: { createdAt: 'asc' } },
-            procurementRequests: { orderBy: { createdAt: 'desc' } },
+            procurementRequests: {
+              include: { warehouse: { select: { id: true, name: true, lga: true, state: true } } },
+              orderBy: { createdAt: 'desc' },
+            },
+            mobileAccount: {
+              select: {
+                id: true,
+                status: true,
+                onboardingCompletedAt: true,
+                phoneNumber: true,
+                email: true,
+                lastLoginAt: true,
+              },
+            },
           },
         });
         break;
@@ -583,6 +625,90 @@ export class AdminService {
         });
         break;
       }
+      case 'agro-dealer': {
+        const {
+          businessName,
+          businessType,
+          cacNumber,
+          ownerName,
+          phoneNumber,
+          email,
+          businessAddress,
+          state,
+          lga,
+          description,
+          productCategories,
+        } = data;
+
+        updated = await this.prisma.agroDealer.update({
+          where: { id },
+          data: {
+            ...(businessName !== undefined ? { businessName } : {}),
+            ...(businessType !== undefined ? { businessType } : {}),
+            ...(cacNumber !== undefined ? { cacNumber } : {}),
+            ...(ownerName !== undefined ? { ownerName } : {}),
+            ...(phoneNumber !== undefined ? { phoneNumber } : {}),
+            ...(email !== undefined ? { email } : {}),
+            ...(businessAddress !== undefined ? { businessAddress } : {}),
+            ...(state !== undefined ? { state } : {}),
+            ...(lga !== undefined ? { lga } : {}),
+            ...(description !== undefined ? { description } : {}),
+            ...(Array.isArray(productCategories) ? { productCategories } : {}),
+          },
+        });
+        break;
+      }
+      case 'off-taker': {
+        const {
+          companyName,
+          companyType,
+          cacNumber,
+          contactName,
+          contactRole,
+          officialEmail,
+          phoneNumber,
+          companyAddress,
+          state,
+          lga,
+          description,
+        } = data;
+
+        updated = await this.prisma.offTaker.update({
+          where: { id },
+          data: {
+            ...(companyName !== undefined ? { companyName } : {}),
+            ...(companyType !== undefined ? { companyType } : {}),
+            ...(cacNumber !== undefined ? { cacNumber } : {}),
+            ...(contactName !== undefined ? { contactName } : {}),
+            ...(contactRole !== undefined ? { contactRole } : {}),
+            ...(officialEmail !== undefined ? { officialEmail } : {}),
+            ...(phoneNumber !== undefined ? { phoneNumber } : {}),
+            ...(companyAddress !== undefined ? { companyAddress } : {}),
+            ...(state !== undefined ? { state } : {}),
+            ...(lga !== undefined ? { lga } : {}),
+            ...(description !== undefined ? { description } : {}),
+          },
+          include: {
+            warehouses: { orderBy: { createdAt: 'asc' } },
+            commodityRequirements: { orderBy: { createdAt: 'asc' } },
+            procurementRequests: {
+              include: { warehouse: { select: { id: true, name: true, lga: true, state: true } } },
+              orderBy: { createdAt: 'desc' },
+            },
+            mobileAccount: {
+              select: {
+                id: true,
+                status: true,
+                onboardingCompletedAt: true,
+                phoneNumber: true,
+                email: true,
+                lastLoginAt: true,
+              },
+            },
+          },
+        });
+        break;
+      }
       default:
         throw new BadRequestException('Invalid registration type');
     }
@@ -672,7 +798,28 @@ export class AdminService {
         break;
 
       case 'off-taker':
-        updated = await this.prisma.offTaker.update({ where: { id }, data: partnerUpdateData });
+        updated = await this.prisma.offTaker.update({
+          where: { id },
+          data: partnerUpdateData,
+          include: {
+            warehouses: { orderBy: { createdAt: 'asc' } },
+            commodityRequirements: { orderBy: { createdAt: 'asc' } },
+            procurementRequests: {
+              include: { warehouse: { select: { id: true, name: true, lga: true, state: true } } },
+              orderBy: { createdAt: 'desc' },
+            },
+            mobileAccount: {
+              select: {
+                id: true,
+                status: true,
+                onboardingCompletedAt: true,
+                phoneNumber: true,
+                email: true,
+                lastLoginAt: true,
+              },
+            },
+          },
+        });
         mailPayload = {
           email: updated.officialEmail,
           name: updated.contactName,
