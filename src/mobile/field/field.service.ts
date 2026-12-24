@@ -434,10 +434,33 @@ export class WardAgentService {
           include: { farm: { select: { name: true, farmer: { select: { fullName: true, memberId: true } } } } },
         }),
         this.prisma.farm.findMany({
-          where: { farmer: scope, status: 'SUBMITTED' },
-          orderBy: { submittedAt: 'asc' },
-          take: 5,
-          include: { farmer: { select: { id: true, fullName: true, memberId: true, phoneNumber: true } } },
+          where: {
+            OR: [
+              { farmer: scope, status: 'SUBMITTED' },
+              ...(account.wardAgentId
+                ? [
+                    { measurements: { some: { wardAgentId: account.wardAgentId } } },
+                    { mappedByAgentId: account.wardAgentId },
+                  ]
+                : []),
+            ],
+          },
+          orderBy: [{ updatedAt: 'desc' }, { submittedAt: 'desc' }],
+          take: 12,
+          include: {
+            farmer: { select: { id: true, fullName: true, memberId: true, phoneNumber: true } },
+            measurements: { orderBy: { createdAt: 'desc' }, take: 3 },
+            visits: { orderBy: { visitedAt: 'desc' }, take: 1 },
+            mappedByAgent: {
+              select: {
+                id: true,
+                agentId: true,
+                fullName: true,
+                ward: true,
+                mobileAccount: { select: { id: true, avatarUrl: true } },
+              },
+            },
+          },
         }),
       ]);
     const agent = account.wardAgent!;
