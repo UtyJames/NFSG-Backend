@@ -22,7 +22,13 @@ import { Request, Response } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { clientIp } from '../auth/mobile-auth.controller';
-import { AuthedMobileAccount, CurrentMobileAccount, MobileAuthGuard } from '../common/mobile-auth.guard';
+import {
+  AllowIncompleteOnboarding,
+  AllowPendingAccount,
+  AuthedMobileAccount,
+  CurrentMobileAccount,
+  MobileAuthGuard,
+} from '../common/mobile-auth.guard';
 import { MobileTokenService } from '../common/mobile-token.service';
 import {
   CreateConversationDto,
@@ -40,6 +46,8 @@ import { MessagingService } from './messaging.service';
 @ApiBearerAuth('JWT-auth')
 @Public()
 @UseGuards(MobileAuthGuard)
+@AllowPendingAccount()
+@AllowIncompleteOnboarding()
 @Controller('mobile/messaging')
 export class MobileMessagingController {
   constructor(private readonly messaging: MessagingService) {}

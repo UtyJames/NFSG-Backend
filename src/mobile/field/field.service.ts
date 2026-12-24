@@ -4,7 +4,15 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuthedMobileAccount, ieq } from '../common/mobile-auth.guard';
 import { sqmToHa } from '../common/geo.util';
 import { saveMeasurement } from '../farmer/mobile-farmer.service';
-import { AssignWardAgentDto, FieldVisitDto, PageQueryDto } from '../dto/mobile.dto';
+import {
+  AgentUpdateBookingDto,
+  AssignWardAgentDto,
+  CreateActivityAssignmentDto,
+  CreateVisitBookingDto,
+  FieldVisitDto,
+  PageQueryDto,
+  ReviewRescheduleDto,
+} from '../dto/mobile.dto';
 import { MessagingPermissionService } from '../messaging/messaging-permission.service';
 import { MessagingService } from '../messaging/messaging.service';
 import { PushNotificationService } from '../messaging/push-notification.service';
@@ -52,6 +60,139 @@ function searchFilter(search?: string): Prisma.FarmerWhereInput {
       { ward: { contains: s, mode: 'insensitive' } },
       { commodity: { contains: s, mode: 'insensitive' } },
     ],
+  };
+}
+
+export interface ActivityObjective {
+  id: string;
+  text: string;
+  completed: boolean;
+  completedAt: string | null;
+}
+
+export interface ActivityTimelineEvent {
+  id: string;
+  type: string;
+  title: string;
+  detail: string | null;
+  actorName: string;
+  actorRole: string;
+  createdAt: string;
+}
+
+function buildObjectives(items?: string[]): ActivityObjective[] {
+  const clean = (items || []).map((t) => String(t).trim()).filter(Boolean);
+  return clean.map((text, idx) => ({
+    id: `obj-${Date.now()}-${idx}`,
+    text,
+    completed: false,
+    completedAt: null,
+  }));
+}
+
+function buildTimelineEvent(
+  type: string,
+  title: string,
+  actorName: string,
+  actorRole: string,
+  detail?: string | null,
+): ActivityTimelineEvent {
+  return {
+    id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    type,
+    title,
+    detail: detail?.trim() || null,
+    actorName,
+    actorRole,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function readJsonArray<T>(raw: unknown): T[] {
+  return Array.isArray(raw) ? (raw as T[]) : [];
+}
+
+const activityBookingInclude = {
+  wardAgent: {
+    select: {
+      id: true,
+      agentId: true,
+      fullName: true,
+      phoneNumber: true,
+      ward: true,
+      lgaJurisdiction: true,
+      state: true,
+      mobileAccount: { select: { id: true, avatarUrl: true } },
+    },
+  },
+  lgaCoordinator: {
+    select: {
+      id: true,
+      coordinatorId: true,
+      fullName: true,
+      phoneNumber: true,
+      lgaJurisdiction: true,
+      state: true,
+      mobileAccount: { select: { id: true, avatarUrl: true } },
+    },
+  },
+  farmer: {
+    select: {
+      id: true,
+      fullName: true,
+      memberId: true,
+      ward: true,
+      lga: true,
+      commodity: true,
+      phoneNumber: true,
+      mobileAccount: { select: { id: true, avatarUrl: true } },
+    },
+  },
+  farm: {
+    select: { id: true, name: true, commodity: true, latitude: true, longitude: true, status: true },
+  },
+} satisfies Prisma.VisitBookingInclude;
+
+function formatActivityBooking(
+  row: Prisma.VisitBookingGetPayload<{ include: typeof activityBookingInclude }>,
+) {
+  const { farmer, wardAgent, lgaCoordinator, ...rest } = row;
+  return {
+    ...rest,
+    objectives: readJsonArray<ActivityObjective>(rest.objectives),
+    photos: readJsonArray<string>(rest.photos),
+    timelineEvents: readJsonArray<ActivityTimelineEvent>(rest.timelineEvents),
+    wardAgent: {
+      id: wardAgent.id,
+      agentId: wardAgent.agentId,
+      fullName: wardAgent.fullName,
+      phoneNumber: wardAgent.phoneNumber,
+      ward: wardAgent.ward,
+      lga: wardAgent.lgaJurisdiction,
+      state: wardAgent.state,
+      avatarUrl: wardAgent.mobileAccount?.avatarUrl ?? null,
+    },
+    lgaCoordinator: lgaCoordinator
+      ? {
+          id: lgaCoordinator.id,
+          coordinatorId: lgaCoordinator.coordinatorId,
+          fullName: lgaCoordinator.fullName,
+          phoneNumber: lgaCoordinator.phoneNumber,
+          lga: lgaCoordinator.lgaJurisdiction,
+          state: lgaCoordinator.state,
+          avatarUrl: lgaCoordinator.mobileAccount?.avatarUrl ?? null,
+        }
+      : null,
+    farmer: {
+      id: farmer.id,
+      fullName: farmer.fullName,
+      memberId: farmer.memberId,
+      ward: farmer.ward,
+      lga: farmer.lga,
+      commodity: farmer.commodity,
+      phoneNumber: farmer.phoneNumber,
+      avatarUrl: farmer.mobileAccount?.avatarUrl ?? null,
+    },
   };
 }
 
@@ -142,12 +283,15 @@ export class WardAgentService {
   }
 
   async farmers(account: AuthedMobileAccount, q: PageQueryDto) {
+    const page = q.page ?? 1;
+    const limit = q.limit ?? 20;
+    if (!account.wardAgent || !account.wardAgent.lgaJurisdiction) {
+      return { items: [], total: 0, page, limit, hasMore: false };
+    }
     const baseScope = q.scope === 'ward' ? this.scope(account) : this.lgaScope(account);
     const filters: Prisma.FarmerWhereInput[] = [baseScope, searchFilter(q.search)];
     if (q.ward?.trim()) filters.push({ ward: ieq(q.ward) });
     const where: Prisma.FarmerWhereInput = { AND: filters };
-    const page = q.page ?? 1;
-    const limit = q.limit ?? 20;
     const [total, items] = await Promise.all([
       this.prisma.farmer.count({ where }),
       this.prisma.farmer.findMany({
@@ -202,6 +346,7 @@ export class WardAgentService {
   }
 
   async queue(account: AuthedMobileAccount, q: PageQueryDto) {
+    if (!account.wardAgent || !account.wardAgent.lgaJurisdiction) return [];
     const statuses = q.status ? [q.status as any] : ['SUBMITTED', 'UNDER_REVIEW'];
     return this.prisma.farm.findMany({
       where: { farmer: this.scope(account), status: { in: statuses } },
@@ -215,8 +360,9 @@ export class WardAgentService {
   }
 
   async mapPoints(account: AuthedMobileAccount) {
+    if (!account.wardAgent || !account.wardAgent.lgaJurisdiction) return [];
     return this.prisma.farm.findMany({
-      where: { farmer: this.scope(account), latitude: { not: null }, longitude: { not: null } },
+      where: { farmer: this.lgaScope(account), latitude: { not: null }, longitude: { not: null } },
       select: {
         id: true,
         name: true,
@@ -239,7 +385,10 @@ export class WardAgentService {
   async visits(account: AuthedMobileAccount, q: PageQueryDto) {
     const page = q.page ?? 1;
     const limit = q.limit ?? 20;
-    const where = { wardAgentId: account.wardAgentId! };
+    if (!account.wardAgentId) {
+      return { items: [], total: 0, page, limit, hasMore: false };
+    }
+    const where = { wardAgentId: account.wardAgentId };
     const [total, items] = await Promise.all([
       this.prisma.fieldVisit.count({ where }),
       this.prisma.fieldVisit.findMany({
@@ -262,8 +411,8 @@ export class WardAgentService {
       const existing = await this.prisma.fieldVisit.findUnique({ where: { clientId: dto.clientId } });
       if (existing) return existing;
     }
-    const farm = await this.prisma.farm.findFirst({ where: { id: dto.farmId, farmer: this.scope(account) } });
-    if (!farm) throw new NotFoundException('Farm not found in your ward');
+    const farm = await this.prisma.farm.findFirst({ where: { id: dto.farmId, farmer: this.lgaScope(account) } });
+    if (!farm) throw new NotFoundException('Farm not found in your LGA jurisdiction');
     if (farm.status === 'VERIFIED') throw new BadRequestException('This farm has already been verified');
 
     const measurement = dto.measurement?.polygon
@@ -304,6 +453,280 @@ export class WardAgentService {
       });
     }
     return { ...visit, agentAreaHa: measurement ? sqmToHa(measurement.areaSqm) : null };
+  }
+
+  async appendVisitPhotos(account: AuthedMobileAccount, visitId: string, photos: string[]) {
+    if (!account.wardAgentId) throw new ForbiddenException('Ward agent profile not linked');
+    const visit = await this.prisma.fieldVisit.findFirst({
+      where: { id: visitId, wardAgentId: account.wardAgentId },
+    });
+    if (!visit) throw new NotFoundException('Field visit not found');
+    const existing = Array.isArray(visit.photos)
+      ? (visit.photos as unknown[]).filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    const incoming = (photos || []).filter((p) => typeof p === 'string' && p.trim().length > 0);
+    const merged = Array.from(new Set([...existing, ...incoming])).slice(0, 10);
+    return this.prisma.fieldVisit.update({
+      where: { id: visit.id },
+      data: { photos: merged },
+      include: {
+        farm: { select: { id: true, name: true, commodity: true, farmer: { select: { id: true, fullName: true, memberId: true } } } },
+        measurement: { select: { areaSqm: true, perimeterM: true, avgAccuracyM: true } },
+      },
+    });
+  }
+
+  async listBookings(account: AuthedMobileAccount) {
+    if (!account.wardAgentId) return [];
+    const rows = await this.prisma.visitBooking.findMany({
+      where: { wardAgentId: account.wardAgentId },
+      orderBy: [{ createdAt: 'desc' }],
+      take: 100,
+      include: activityBookingInclude,
+    });
+    return rows.map(formatActivityBooking);
+  }
+
+  async createBooking(_account: AuthedMobileAccount, _dto: CreateVisitBookingDto) {
+    throw new ForbiddenException(
+      'Farm visit activities are scheduled by your LGA Coordinator or NFSG Admin. Open an assigned activity to accept, reschedule, or decline.',
+    );
+  }
+
+  async updateBooking(account: AuthedMobileAccount, bookingId: string, dto: AgentUpdateBookingDto) {
+    if (!account.wardAgentId || !account.wardAgent) {
+      throw new ForbiddenException('Ward agent profile not linked');
+    }
+    const existing = await this.prisma.visitBooking.findFirst({
+      where: { id: bookingId, wardAgentId: account.wardAgentId },
+      include: activityBookingInclude,
+    });
+    if (!existing) throw new NotFoundException('Assigned activity not found');
+
+    const agentName = account.wardAgent.fullName || account.fullName || 'Ward Agent';
+    const currentEvents = readJsonArray<ActivityTimelineEvent>(existing.timelineEvents);
+    const currentObjectives = readJsonArray<ActivityObjective>(existing.objectives);
+    const currentPhotos = readJsonArray<string>(existing.photos);
+
+    let data: Prisma.VisitBookingUpdateInput = {};
+    let coordNotif: { title: string; body: string } | null = null;
+    let farmerNotif: { title: string; body: string } | null = null;
+
+    if (dto.action === 'ACCEPT') {
+      const now = new Date();
+      const dateLabel = existing.scheduledDate.toLocaleDateString('en-NG', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+      data = {
+        status: 'ACCEPTED',
+        acceptedAt: now,
+        respondedAt: now,
+        agentNote: dto.agentNote?.trim() || existing.agentNote,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'ACCEPTED',
+            'Assignment Accepted — Activity Active',
+            agentName,
+            'WARD_AGENT',
+            `Confirmed visit for ${dateLabel}${existing.timeSlot ? ` (${existing.timeSlot})` : ''}.`,
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      };
+      coordNotif = {
+        title: `Activity Accepted: ${existing.activityName}`,
+        body: `${agentName} accepted "${existing.activityName}" for ${existing.farmer.fullName} on ${dateLabel}.`,
+      };
+      farmerNotif = {
+        title: `Upcoming Farm Visit: ${existing.activityName}`,
+        body: `Ward Agent ${agentName} confirmed a farm visit on ${dateLabel}${existing.timeSlot ? ` (${existing.timeSlot})` : ''}.`,
+      };
+    } else if (dto.action === 'RESCHEDULE') {
+      if (!dto.scheduledDate) throw new BadRequestException('Select a proposed new date');
+      const nextDate = new Date(dto.scheduledDate);
+      if (Number.isNaN(nextDate.getTime())) throw new BadRequestException('Invalid date');
+      const label = nextDate.toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' });
+      data = {
+        counterDate: nextDate,
+        counterTimeSlot: dto.timeSlot?.trim() || existing.timeSlot,
+        status: 'RESCHEDULE_REQUESTED',
+        proposedBy: 'AGENT',
+        agentNote: dto.agentNote?.trim() || existing.agentNote,
+        respondedAt: new Date(),
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'RESCHEDULE_REQUESTED',
+            'Reschedule Requested by Ward Agent',
+            agentName,
+            'WARD_AGENT',
+            `Proposed ${label}${dto.timeSlot ? ` (${dto.timeSlot})` : ''}${dto.agentNote?.trim() ? ` — ${dto.agentNote.trim()}` : ''}`,
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      };
+      coordNotif = {
+        title: `Reschedule Request: ${existing.activityName}`,
+        body: `${agentName} requested to move "${existing.activityName}" (${existing.farmer.fullName}) to ${label}${dto.timeSlot ? ` (${dto.timeSlot})` : ''}. Tap to approve or decline.`,
+      };
+    } else if (dto.action === 'DECLINE') {
+      data = {
+        status: 'REJECTED',
+        agentNote: dto.agentNote?.trim() || existing.agentNote,
+        respondedAt: new Date(),
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'DECLINED',
+            'Assignment Declined by Ward Agent',
+            agentName,
+            'WARD_AGENT',
+            dto.agentNote?.trim() || 'Ward Agent declined this assignment.',
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      };
+      coordNotif = {
+        title: `Activity Declined: ${existing.activityName}`,
+        body: `${agentName} declined "${existing.activityName}" for ${existing.farmer.fullName}.${dto.agentNote?.trim() ? ` Reason: ${dto.agentNote.trim()}` : ''}`,
+      };
+    } else if (dto.action === 'TOGGLE_OBJECTIVE') {
+      if (existing.status !== 'ACCEPTED' && existing.status !== 'COMPLETED') {
+        throw new BadRequestException('Accept the activity before updating objectives.');
+      }
+      if (!dto.objectiveId) throw new BadRequestException('objectiveId is required');
+      let targetText = '';
+      const updatedObjs = currentObjectives.map((o) => {
+        if (o.id !== dto.objectiveId) return o;
+        targetText = o.text;
+        const nextVal = dto.completed ?? !o.completed;
+        return { ...o, completed: nextVal, completedAt: nextVal ? new Date().toISOString() : null };
+      });
+      data = {
+        objectives: updatedObjs as unknown as Prisma.InputJsonValue,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'OBJECTIVE_UPDATED',
+            dto.completed === false ? 'Objective Unchecked' : 'Objective Completed',
+            agentName,
+            'WARD_AGENT',
+            targetText || dto.objectiveId,
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      };
+    } else if (dto.action === 'ADD_PHOTOS') {
+      if (existing.status !== 'ACCEPTED' && existing.status !== 'COMPLETED') {
+        throw new BadRequestException('Accept the activity before uploading farm photos.');
+      }
+      const incoming = (dto.photos || []).filter((p) => typeof p === 'string' && p.trim().length > 0);
+      if (!incoming.length) throw new BadRequestException('Provide at least one photo URL');
+      const merged = Array.from(new Set([...currentPhotos, ...incoming])).slice(0, 10);
+      data = {
+        photos: merged as unknown as Prisma.InputJsonValue,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'PHOTOS_ADDED',
+            `Farm Photos Captured (${incoming.length})`,
+            agentName,
+            'WARD_AGENT',
+            `${merged.length} photo(s) now attached to this activity.`,
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      };
+      coordNotif = {
+        title: `Farm Photos Added: ${existing.activityName}`,
+        body: `${agentName} uploaded ${incoming.length} farm photo(s) for ${existing.farmer.fullName}.`,
+      };
+    } else if (dto.action === 'COMPLETE') {
+      data = {
+        status: 'COMPLETED',
+        visitId: dto.visitId || existing.visitId,
+        agentNote: dto.agentNote?.trim() || existing.agentNote,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'COMPLETED',
+            'Activity Completed',
+            agentName,
+            'WARD_AGENT',
+            dto.agentNote?.trim() || 'Field visit completed and submitted.',
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      };
+      coordNotif = {
+        title: `Activity Completed: ${existing.activityName}`,
+        body: `${agentName} completed "${existing.activityName}" for ${existing.farmer.fullName}.`,
+      };
+    } else if (dto.action === 'ACCEPT_COUNTER') {
+      if (!existing.counterDate) {
+        throw new BadRequestException('No counter-proposed date to accept');
+      }
+      data = {
+        scheduledDate: existing.counterDate,
+        timeSlot: existing.counterTimeSlot ?? existing.timeSlot,
+        counterDate: null,
+        counterTimeSlot: null,
+        status: 'ACCEPTED',
+        acceptedAt: new Date(),
+        respondedAt: new Date(),
+      };
+    } else if (dto.action === 'CANCEL') {
+      data = {
+        status: 'CANCELLED',
+        agentNote: dto.agentNote?.trim() || existing.agentNote,
+      };
+    }
+
+    const updated = await this.prisma.visitBooking.update({
+      where: { id: existing.id },
+      data,
+      include: activityBookingInclude,
+    });
+
+    if (coordNotif && existing.lgaCoordinator?.mobileAccount?.id) {
+      const coordAccId = existing.lgaCoordinator.mobileAccount.id;
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: coordAccId,
+          type: 'ACTIVITY_UPDATE',
+          title: coordNotif.title,
+          body: coordNotif.body,
+          data: { bookingId: updated.id, status: updated.status, wardAgentId: account.wardAgentId },
+        },
+      });
+      this.messaging.emitNotificationToAccount(coordAccId, notif);
+      void this.push.notifyAccount(coordAccId, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        highPriority: true,
+        data: { type: 'ACTIVITY_UPDATE', bookingId: updated.id },
+      });
+    }
+
+    if (farmerNotif && existing.farmer.mobileAccount?.id) {
+      const farmerAccId = existing.farmer.mobileAccount.id;
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: farmerAccId,
+          type: 'VISIT_BOOKING',
+          title: farmerNotif.title,
+          body: farmerNotif.body,
+          data: { bookingId: updated.id, status: updated.status },
+        },
+      });
+      this.messaging.emitNotificationToAccount(farmerAccId, notif);
+      void this.push.notifyAccount(farmerAccId, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        data: { type: 'VISIT_BOOKING', bookingId: updated.id },
+      });
+    }
+
+    return formatActivityBooking(updated);
   }
 
   async createFarmerFarm(
@@ -493,6 +916,7 @@ export class LgaCoordinatorService {
   }
 
   async wards(account: AuthedMobileAccount) {
+    if (!account.lgaCoordinator || !account.lgaCoordinator.lgaJurisdiction) return [];
     const s = this.scope(account);
     const where = this.where(account);
     const [wards, agents, farms] = await Promise.all([
@@ -520,11 +944,14 @@ export class LgaCoordinatorService {
   }
 
   async farmers(account: AuthedMobileAccount, q: PageQueryDto) {
+    const page = q.page ?? 1;
+    const limit = q.limit ?? 20;
+    if (!account.lgaCoordinator || !account.lgaCoordinator.lgaJurisdiction) {
+      return { items: [], total: 0, page, limit, hasMore: false };
+    }
     const filters: Prisma.FarmerWhereInput[] = [this.where(account), searchFilter(q.search)];
     if (q.ward) filters.push({ ward: ieq(q.ward) });
     const where = { AND: filters };
-    const page = q.page ?? 1;
-    const limit = q.limit ?? 20;
     const [total, items] = await Promise.all([
       this.prisma.farmer.count({ where }),
       this.prisma.farmer.findMany({
@@ -539,6 +966,7 @@ export class LgaCoordinatorService {
   }
 
   async agents(account: AuthedMobileAccount) {
+    if (!account.lgaCoordinator || !account.lgaCoordinator.lgaJurisdiction) return [];
     const s = this.scope(account);
     const agents = await this.prisma.wardAgent.findMany({
       where: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga) },
@@ -791,5 +1219,317 @@ export class LgaCoordinatorService {
     }
 
     return updated;
+  }
+
+  // ── LGA Coordinator Visit Activity Assignments & Reschedule Approval ────────
+
+  async listActivityAssignments(account: AuthedMobileAccount) {
+    if (!account.lgaCoordinator || !account.lgaCoordinator.lgaJurisdiction) return [];
+    const s = this.scope(account);
+    const rows = await this.prisma.visitBooking.findMany({
+      where: {
+        OR: [
+          { lgaCoordinatorId: account.lgaCoordinator.id },
+          { wardAgent: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga) } },
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }],
+      take: 100,
+      include: activityBookingInclude,
+    });
+    return rows.map(formatActivityBooking);
+  }
+
+  async createActivityAssignment(account: AuthedMobileAccount, dto: CreateActivityAssignmentDto) {
+    const s = this.scope(account);
+    const coord = account.lgaCoordinator!;
+    const scheduled = new Date(dto.scheduledDate);
+    if (Number.isNaN(scheduled.getTime())) {
+      throw new BadRequestException('Select a valid scheduled date');
+    }
+
+    const [farmer, wardAgent] = await Promise.all([
+      this.prisma.farmer.findFirst({
+        where: { id: dto.farmerId, state: ieq(s.state), lga: ieq(s.lga) },
+      }),
+      this.prisma.wardAgent.findFirst({
+        where: {
+          id: dto.wardAgentId,
+          state: ieq(s.state),
+          lgaJurisdiction: ieq(s.lga),
+        },
+        include: { mobileAccount: { select: { id: true } } },
+      }),
+    ]);
+
+    if (!farmer) throw new NotFoundException('Farmer not found in your LGA jurisdiction');
+    if (!wardAgent) throw new BadRequestException('Ward Agent not found in your LGA jurisdiction');
+
+    let farmId: string | null = null;
+    if (dto.farmId) {
+      const farm = await this.prisma.farm.findFirst({ where: { id: dto.farmId, farmerId: farmer.id } });
+      if (farm) farmId = farm.id;
+    }
+
+    // Also link the ward agent to this farmer in FarmerAgentAssignment
+    await this.prisma.farmerAgentAssignment.upsert({
+      where: { farmerId: farmer.id },
+      update: {
+        wardAgentId: wardAgent.id,
+        assignedByAccountId: account.id,
+        note: dto.note?.trim() || null,
+        assignedAt: new Date(),
+      },
+      create: {
+        farmerId: farmer.id,
+        wardAgentId: wardAgent.id,
+        assignedByAccountId: account.id,
+        note: dto.note?.trim() || null,
+      },
+    });
+
+    const objectives = buildObjectives(
+      dto.objectives?.length
+        ? dto.objectives
+        : ['Verify farm location & boundary', 'Capture farm photos', 'Record crop condition & report'],
+    );
+    const dateLabel = scheduled.toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' });
+    const initialEvents = [
+      buildTimelineEvent(
+        'ASSIGNED',
+        `Activity Assigned: ${dto.activityName.trim()}`,
+        coord.fullName,
+        'LGA_COORDINATOR',
+        `Scheduled for ${dateLabel}${dto.timeSlot ? ` (${dto.timeSlot})` : ''} with ${objectives.length} objective(s). Waiting for Ward Agent to accept.`,
+      ),
+    ];
+
+    const created = await this.prisma.visitBooking.create({
+      data: {
+        activityName: dto.activityName.trim(),
+        assignedByRole: 'LGA_COORDINATOR',
+        assignedById: coord.id,
+        assignedByName: coord.fullName,
+        lgaCoordinatorId: coord.id,
+        wardAgentId: wardAgent.id,
+        agentAccountId: wardAgent.mobileAccount?.id || '',
+        farmerId: farmer.id,
+        farmId,
+        scheduledDate: scheduled,
+        timeSlot: dto.timeSlot?.trim() || null,
+        purpose: dto.purpose?.trim() || dto.activityName.trim(),
+        objectives: objectives as unknown as Prisma.InputJsonValue,
+        photos: [] as unknown as Prisma.InputJsonValue,
+        timelineEvents: initialEvents as unknown as Prisma.InputJsonValue,
+        coordinatorNote: dto.note?.trim() || null,
+        status: 'PROPOSED',
+        proposedBy: 'LGA_COORDINATOR',
+      },
+      include: activityBookingInclude,
+    });
+
+    if (wardAgent.mobileAccount?.id) {
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: wardAgent.mobileAccount.id,
+          type: 'ACTIVITY_ASSIGNED',
+          title: `New Farm Activity: ${created.activityName}`,
+          body: `${coord.fullName} assigned you to ${farmer.fullName} on ${dateLabel}${dto.timeSlot ? ` (${dto.timeSlot})` : ''}. Open to accept, reschedule, or decline.`,
+          data: { bookingId: created.id, farmerId: farmer.id, activityName: created.activityName },
+        },
+      });
+      this.messaging.emitNotificationToAccount(wardAgent.mobileAccount.id, notif);
+      void this.push.notifyAccount(wardAgent.mobileAccount.id, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        highPriority: true,
+        data: { type: 'ACTIVITY_ASSIGNED', bookingId: created.id },
+      });
+    }
+
+    return formatActivityBooking(created);
+  }
+
+  async reviewAssignmentReschedule(
+    account: AuthedMobileAccount,
+    bookingId: string,
+    dto: ReviewRescheduleDto,
+  ) {
+    const s = this.scope(account);
+    const coord = account.lgaCoordinator!;
+    const existing = await this.prisma.visitBooking.findFirst({
+      where: {
+        id: bookingId,
+        OR: [
+          { lgaCoordinatorId: coord.id },
+          { wardAgent: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga) } },
+        ],
+      },
+      include: activityBookingInclude,
+    });
+    if (!existing) throw new NotFoundException('Activity assignment not found');
+    if (existing.status !== 'RESCHEDULE_REQUESTED' || !existing.counterDate) {
+      throw new BadRequestException('No pending reschedule request on this activity');
+    }
+
+    const currentEvents = readJsonArray<ActivityTimelineEvent>(existing.timelineEvents);
+    const newDateLabel = existing.counterDate.toLocaleDateString('en-NG', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+
+    let data: Prisma.VisitBookingUpdateInput;
+    let agentNotifTitle: string;
+    let agentNotifBody: string;
+    let farmerNotif: { title: string; body: string } | null = null;
+
+    if (dto.decision === 'APPROVE') {
+      const now = new Date();
+      data = {
+        scheduledDate: existing.counterDate,
+        timeSlot: existing.counterTimeSlot ?? existing.timeSlot,
+        counterDate: null,
+        counterTimeSlot: null,
+        status: 'ACCEPTED',
+        acceptedAt: now,
+        respondedAt: now,
+        coordinatorNote: dto.note?.trim() || existing.coordinatorNote,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'RESCHEDULE_APPROVED',
+            'Reschedule Approved — Activity Active',
+            coord.fullName,
+            'LGA_COORDINATOR',
+            `New date confirmed: ${newDateLabel}${existing.counterTimeSlot ? ` (${existing.counterTimeSlot})` : ''}.${dto.note?.trim() ? ` ${dto.note.trim()}` : ''}`,
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      };
+      agentNotifTitle = `New Date Approved: ${existing.activityName}`;
+      agentNotifBody = `${coord.fullName} approved your reschedule request. "${existing.activityName}" is now active for ${newDateLabel}${existing.counterTimeSlot ? ` (${existing.counterTimeSlot})` : ''}.`;
+      farmerNotif = {
+        title: `Farm Visit Scheduled: ${existing.activityName}`,
+        body: `Ward Agent ${existing.wardAgent.fullName} is scheduled to visit on ${newDateLabel}${existing.counterTimeSlot ? ` (${existing.counterTimeSlot})` : ''}.`,
+      };
+    } else {
+      const nextStatus = dto.cancelActivity ? 'CANCELLED' : 'PROPOSED';
+      data = {
+        counterDate: null,
+        counterTimeSlot: null,
+        status: nextStatus,
+        coordinatorNote: dto.note?.trim() || existing.coordinatorNote,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'RESCHEDULE_DECLINED',
+            dto.cancelActivity ? 'Reschedule Declined & Activity Cancelled' : 'Reschedule Declined (Original Date Kept)',
+            coord.fullName,
+            'LGA_COORDINATOR',
+            dto.note?.trim() || 'Requested date was declined by the LGA Coordinator.',
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      };
+      agentNotifTitle = `Reschedule Declined: ${existing.activityName}`;
+      agentNotifBody = dto.cancelActivity
+        ? `${coord.fullName} declined your reschedule request and cancelled "${existing.activityName}".`
+        : `${coord.fullName} declined the proposed date for "${existing.activityName}". Original date remains.${dto.note?.trim() ? ` Note: ${dto.note.trim()}` : ''}`;
+    }
+
+    const updated = await this.prisma.visitBooking.update({
+      where: { id: existing.id },
+      data,
+      include: activityBookingInclude,
+    });
+
+    if (existing.wardAgent.mobileAccount?.id) {
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: existing.wardAgent.mobileAccount.id,
+          type: 'ACTIVITY_UPDATE',
+          title: agentNotifTitle,
+          body: agentNotifBody,
+          data: { bookingId: updated.id, status: updated.status },
+        },
+      });
+      this.messaging.emitNotificationToAccount(existing.wardAgent.mobileAccount.id, notif);
+      void this.push.notifyAccount(existing.wardAgent.mobileAccount.id, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        highPriority: true,
+        data: { type: 'ACTIVITY_UPDATE', bookingId: updated.id },
+      });
+    }
+
+    if (farmerNotif && existing.farmer.mobileAccount?.id) {
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: existing.farmer.mobileAccount.id,
+          type: 'VISIT_BOOKING',
+          title: farmerNotif.title,
+          body: farmerNotif.body,
+          data: { bookingId: updated.id, status: updated.status },
+        },
+      });
+      this.messaging.emitNotificationToAccount(existing.farmer.mobileAccount.id, notif);
+      void this.push.notifyAccount(existing.farmer.mobileAccount.id, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        data: { type: 'VISIT_BOOKING', bookingId: updated.id },
+      });
+    }
+
+    return formatActivityBooking(updated);
+  }
+
+  async cancelActivityAssignment(account: AuthedMobileAccount, bookingId: string, note?: string) {
+    const s = this.scope(account);
+    const coord = account.lgaCoordinator!;
+    const existing = await this.prisma.visitBooking.findFirst({
+      where: {
+        id: bookingId,
+        OR: [
+          { lgaCoordinatorId: coord.id },
+          { wardAgent: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga) } },
+        ],
+      },
+      include: activityBookingInclude,
+    });
+    if (!existing) throw new NotFoundException('Activity assignment not found');
+    const currentEvents = readJsonArray<ActivityTimelineEvent>(existing.timelineEvents);
+    const updated = await this.prisma.visitBooking.update({
+      where: { id: existing.id },
+      data: {
+        status: 'CANCELLED',
+        coordinatorNote: note?.trim() || existing.coordinatorNote,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'CANCELLED',
+            'Activity Cancelled',
+            coord.fullName,
+            'LGA_COORDINATOR',
+            note?.trim() || 'Cancelled by LGA Coordinator.',
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      },
+      include: activityBookingInclude,
+    });
+    if (existing.wardAgent.mobileAccount?.id) {
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: existing.wardAgent.mobileAccount.id,
+          type: 'ACTIVITY_UPDATE',
+          title: `Activity Cancelled: ${existing.activityName}`,
+          body: `${coord.fullName} cancelled "${existing.activityName}".`,
+          data: { bookingId: updated.id, status: 'CANCELLED' },
+        },
+      });
+      this.messaging.emitNotificationToAccount(existing.wardAgent.mobileAccount.id, notif);
+    }
+    return formatActivityBooking(updated);
   }
 }

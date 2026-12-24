@@ -13,6 +13,7 @@ import {
   CreateFarmDto,
   FarmerProfileUpdateDto,
   FarmerRegisterDto,
+  FarmerRespondBookingDto,
   MeasurementDto,
   NinDto,
   UpdateFarmDto,
@@ -88,5 +89,19 @@ export class MobileFarmerController {
   @Post('farms/:id/submit')
   submit(@CurrentMobileAccount() a: AuthedMobileAccount, @Param('id') id: string) {
     return this.svc.submitFarm(a, id);
+  }
+
+  @Get('bookings')
+  bookings(@CurrentMobileAccount() a: AuthedMobileAccount) {
+    return this.svc.listVisitBookings(a);
+  }
+
+  @Patch('bookings/:id/respond')
+  respondBooking(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') id: string,
+    @Body() body: FarmerRespondBookingDto,
+  ) {
+    return this.svc.respondToVisitBooking(a, id, body);
   }
 }

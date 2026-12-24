@@ -113,9 +113,11 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
         appointmentSlipRef: a.appointmentSlipRef,
         recommendedBy: a.recommendedBy,
         hasNin: !!a.nin,
+        ninLast4: a.nin ? a.nin.slice(-4) : null,
         hasVin: !!a.vin,
+        vinLast4: a.vin ? a.vin.slice(-4) : null,
         registrationStatus: a.status,
-        adminNote: a.status === 'DECLINED' ? a.adminNote : null,
+        adminNote: a.status === 'DECLINED' || a.status === 'INFO_REQUESTED' ? a.adminNote : null,
       },
     };
   }
@@ -134,9 +136,11 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
         appointmentSlipRef: c.appointmentSlipRef,
         recommendedBy: c.recommendedBy,
         hasNin: !!c.nin,
+        ninLast4: c.nin ? c.nin.slice(-4) : null,
         hasVin: !!c.vin,
+        vinLast4: c.vin ? c.vin.slice(-4) : null,
         registrationStatus: c.status,
-        adminNote: c.status === 'DECLINED' ? c.adminNote : null,
+        adminNote: c.status === 'DECLINED' || c.status === 'INFO_REQUESTED' ? c.adminNote : null,
       },
     };
   }
@@ -257,7 +261,7 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
         storeAddress: d.storeAddress,
         naidaCertificateUrl: d.naidaCertificateUrl,
         registrationStatus: d.status,
-        adminNote: d.status === 'DECLINED' ? d.adminNote : null,
+        adminNote: d.status === 'DECLINED' || d.status === 'INFO_REQUESTED' ? d.adminNote : null,
       },
     };
   }

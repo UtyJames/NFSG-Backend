@@ -19,9 +19,12 @@ import {
   CreateFarmDto,
   FarmerProfileUpdateDto,
   FarmerRegisterDto,
+  FarmerRespondBookingDto,
   MeasurementDto,
   UpdateFarmDto,
 } from '../dto/mobile.dto';
+import { MessagingService } from '../messaging/messaging.service';
+import { PushNotificationService } from '../messaging/push-notification.service';
 
 @Injectable()
 export class MobileFarmerService {
@@ -29,6 +32,8 @@ export class MobileFarmerService {
     private prisma: PrismaService,
     private farmers: FarmersService,
     private tokens: MobileTokenService,
+    private messaging: MessagingService,
+    private push: PushNotificationService,
   ) {}
 
   private requireFarmer(account: AuthedMobileAccount) {
@@ -296,6 +301,127 @@ export class MobileFarmerService {
       data: { status: 'SUBMITTED', submittedAt: new Date(), reviewNote: null },
       include: this.farmInclude,
     });
+  }
+
+  async listVisitBookings(account: AuthedMobileAccount) {
+    const f = this.requireFarmer(account);
+    const rows = await this.prisma.visitBooking.findMany({
+      where: { farmerId: f.id },
+      orderBy: [{ scheduledDate: 'asc' }, { createdAt: 'desc' }],
+      take: 50,
+      include: {
+        wardAgent: {
+          select: {
+            id: true,
+            agentId: true,
+            fullName: true,
+            phoneNumber: true,
+            ward: true,
+            lgaJurisdiction: true,
+            state: true,
+            mobileAccount: { select: { id: true, avatarUrl: true } },
+          },
+        },
+        farm: { select: { id: true, name: true, commodity: true } },
+      },
+    });
+    return rows.map(({ wardAgent, ...rest }) => ({
+      ...rest,
+      wardAgent: {
+        id: wardAgent.id,
+        agentId: wardAgent.agentId,
+        fullName: wardAgent.fullName,
+        phoneNumber: wardAgent.phoneNumber,
+        ward: wardAgent.ward,
+        lga: wardAgent.lgaJurisdiction,
+        state: wardAgent.state,
+        avatarUrl: wardAgent.mobileAccount?.avatarUrl ?? null,
+      },
+    }));
+  }
+
+  async respondToVisitBooking(
+    account: AuthedMobileAccount,
+    bookingId: string,
+    dto: FarmerRespondBookingDto,
+  ) {
+    const f = this.requireFarmer(account);
+    const existing = await this.prisma.visitBooking.findFirst({
+      where: { id: bookingId, farmerId: f.id },
+      include: {
+        wardAgent: { include: { mobileAccount: { select: { id: true } } } },
+        farm: { select: { name: true } },
+      },
+    });
+    if (!existing) throw new NotFoundException('Visit booking not found');
+
+    let data: Prisma.VisitBookingUpdateInput = {};
+    let notifTitle = 'Farmer Responded to Visit';
+    let notifBody = '';
+
+    if (dto.decision === 'ACCEPT') {
+      data = {
+        status: 'ACCEPTED',
+        farmerNote: dto.note?.trim() || null,
+        respondedAt: new Date(),
+      };
+      const label = existing.scheduledDate.toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' });
+      notifTitle = 'Visit Date Accepted';
+      notifBody = `${f.fullName} accepted your visit on ${label}${existing.timeSlot ? ` (${existing.timeSlot})` : ''}.`;
+    } else if (dto.decision === 'REJECT') {
+      data = {
+        status: 'REJECTED',
+        farmerNote: dto.note?.trim() || null,
+        respondedAt: new Date(),
+      };
+      notifTitle = 'Visit Date Declined';
+      notifBody = `${f.fullName} declined the proposed visit date.${dto.note?.trim() ? ` Note: ${dto.note.trim()}` : ''}`;
+    } else if (dto.decision === 'RESCHEDULE') {
+      if (!dto.counterDate) {
+        throw new BadRequestException('Select your preferred new date');
+      }
+      const nextDate = new Date(dto.counterDate);
+      if (Number.isNaN(nextDate.getTime())) {
+        throw new BadRequestException('Enter a valid date');
+      }
+      data = {
+        status: 'RESCHEDULE_REQUESTED',
+        proposedBy: 'FARMER',
+        counterDate: nextDate,
+        counterTimeSlot: dto.counterTimeSlot?.trim() || null,
+        farmerNote: dto.note?.trim() || null,
+        respondedAt: new Date(),
+      };
+      const label = nextDate.toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' });
+      notifTitle = 'Farmer Proposed New Visit Date';
+      notifBody = `${f.fullName} requested to move the visit to ${label}${dto.counterTimeSlot ? ` (${dto.counterTimeSlot})` : ''}.${dto.note?.trim() ? ` Note: ${dto.note.trim()}` : ''}`;
+    }
+
+    const updated = await this.prisma.visitBooking.update({
+      where: { id: existing.id },
+      data,
+    });
+
+    if (existing.wardAgent.mobileAccount?.id) {
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: existing.wardAgent.mobileAccount.id,
+          type: 'VISIT_BOOKING',
+          title: notifTitle,
+          body: notifBody,
+          data: { bookingId: updated.id, farmerId: f.id, decision: dto.decision },
+        },
+      });
+      this.messaging.emitNotificationToAccount(existing.wardAgent.mobileAccount.id, notif);
+      void this.push.notifyAccount(existing.wardAgent.mobileAccount.id, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        data: { type: 'VISIT_BOOKING', bookingId: updated.id },
+      });
+    }
+
+    return updated;
   }
 }
 

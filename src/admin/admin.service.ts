@@ -109,16 +109,34 @@ export class AdminService {
         return this.prisma.farmer.count({ where });
       }
       case 'supplier': {
-        if (filter.state) where.address = { contains: filter.state, mode: "insensitive" };
-        if (filter.lga) where.address = { contains: filter.lga, mode: "insensitive" };
-        if (filter.search) {
-          where.OR = [
-            { repName: { contains: filter.search, mode: "insensitive" } },
-            { companyName: { contains: filter.search, mode: "insensitive" } },
-            { supplierId: { contains: filter.search, mode: "insensitive" } },
-            { phoneNumber: { contains: filter.search } },
-          ];
+        const supplierAnd: Record<string, unknown>[] = [];
+        if (filter.state) {
+          supplierAnd.push({
+            OR: [
+              { state: { equals: filter.state, mode: 'insensitive' } },
+              { address: { contains: filter.state, mode: 'insensitive' } },
+            ],
+          });
         }
+        if (filter.lga) {
+          supplierAnd.push({
+            OR: [
+              { lga: { equals: filter.lga, mode: 'insensitive' } },
+              { address: { contains: filter.lga, mode: 'insensitive' } },
+            ],
+          });
+        }
+        if (filter.search) {
+          supplierAnd.push({
+            OR: [
+              { repName: { contains: filter.search, mode: 'insensitive' } },
+              { companyName: { contains: filter.search, mode: 'insensitive' } },
+              { supplierId: { contains: filter.search, mode: 'insensitive' } },
+              { phoneNumber: { contains: filter.search } },
+            ],
+          });
+        }
+        if (supplierAnd.length) where.AND = supplierAnd;
         return this.prisma.supplier.count({ where });
       }
       case 'distributor': {
@@ -214,16 +232,34 @@ export class AdminService {
         return this.prisma.farmer.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
       }
       case 'supplier': {
-        if (filter.state) where.address = { contains: filter.state, mode: 'insensitive' };
-        if (filter.lga) where.address = { contains: filter.lga, mode: 'insensitive' };
-        if (filter.search) {
-          where.OR = [
-            { repName: { contains: filter.search, mode: 'insensitive' } },
-            { companyName: { contains: filter.search, mode: 'insensitive' } },
-            { supplierId: { contains: filter.search, mode: 'insensitive' } },
-            { phoneNumber: { contains: filter.search } },
-          ];
+        const supplierAnd: Record<string, unknown>[] = [];
+        if (filter.state) {
+          supplierAnd.push({
+            OR: [
+              { state: { equals: filter.state, mode: 'insensitive' } },
+              { address: { contains: filter.state, mode: 'insensitive' } },
+            ],
+          });
         }
+        if (filter.lga) {
+          supplierAnd.push({
+            OR: [
+              { lga: { equals: filter.lga, mode: 'insensitive' } },
+              { address: { contains: filter.lga, mode: 'insensitive' } },
+            ],
+          });
+        }
+        if (filter.search) {
+          supplierAnd.push({
+            OR: [
+              { repName: { contains: filter.search, mode: 'insensitive' } },
+              { companyName: { contains: filter.search, mode: 'insensitive' } },
+              { supplierId: { contains: filter.search, mode: 'insensitive' } },
+              { phoneNumber: { contains: filter.search } },
+            ],
+          });
+        }
+        if (supplierAnd.length) where.AND = supplierAnd;
         return this.prisma.supplier.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
       }
       case 'distributor': {
@@ -525,101 +561,151 @@ export class AdminService {
 
   async updateStatus(type: RegistrationType, id: string, dto: UpdateStatusDto) {
     const updateData = { status: dto.status, adminNote: dto.note ?? null };
+    const partnerUpdateData =
+      dto.status === 'APPROVED' ? { ...updateData, isDraft: false } : updateData;
     let updated: any;
+    let mailPayload: {
+      email?: string | null;
+      name: string;
+      registrationId: string;
+      registrationType: string;
+    } | null = null;
+    let linkedAccountWhere: Record<string, string> | null = null;
 
     switch (type) {
       case 'farmer':
         updated = await this.prisma.farmer.update({ where: { id }, data: updateData });
-        if (updated.email) {
-          await this.mail.sendStatusUpdate({
-            email: updated.email,
-            name: updated.fullName,
-            registrationId: updated.memberId,
-            registrationType: 'Farmer',
-            status: dto.status as 'APPROVED' | 'DECLINED',
-            note: dto.note,
-          });
-        }
+        mailPayload = {
+          email: updated.email,
+          name: updated.fullName,
+          registrationId: updated.memberId,
+          registrationType: 'Farmer',
+        };
+        linkedAccountWhere = { farmerId: id };
         break;
 
       case 'supplier':
-        updated = await this.prisma.supplier.update({ where: { id }, data: updateData });
-        await this.mail.sendStatusUpdate({
+        updated = await this.prisma.supplier.update({ where: { id }, data: partnerUpdateData });
+        mailPayload = {
           email: updated.email,
           name: updated.repName,
           registrationId: updated.supplierId,
           registrationType: 'Supplier',
-          status: dto.status as 'APPROVED' | 'DECLINED',
-          note: dto.note,
-        });
+        };
+        linkedAccountWhere = { supplierId: id };
         break;
 
       case 'distributor':
         updated = await this.prisma.distributor.update({ where: { id }, data: updateData });
-        await this.mail.sendStatusUpdate({
+        mailPayload = {
           email: updated.email,
           name: updated.name,
           registrationId: updated.distributorId,
           registrationType: 'Distributor',
-          status: dto.status as 'APPROVED' | 'DECLINED',
-          note: dto.note,
-        });
+        };
+        linkedAccountWhere = { distributorId: id };
         break;
 
       case 'lga-coordinator':
         updated = await this.prisma.lgaCoordinator.update({ where: { id }, data: updateData });
-        await this.mail.sendStatusUpdate({
+        mailPayload = {
           email: updated.email,
           name: updated.fullName,
           registrationId: updated.coordinatorId,
           registrationType: 'LGA Coordinator',
-          status: dto.status as 'APPROVED' | 'DECLINED',
-          note: dto.note,
-        });
+        };
+        linkedAccountWhere = { lgaCoordinatorId: id };
         break;
 
       case 'ward-agent':
         updated = await this.prisma.wardAgent.update({ where: { id }, data: updateData });
-        await this.mail.sendStatusUpdate({
+        mailPayload = {
           email: updated.email,
           name: updated.fullName,
           registrationId: updated.agentId,
           registrationType: 'Ward Agent',
-          status: dto.status as 'APPROVED' | 'DECLINED',
-          note: dto.note,
-        });
+        };
+        linkedAccountWhere = { wardAgentId: id };
         break;
 
       case 'agro-dealer':
-        updated = await this.prisma.agroDealer.update({ where: { id }, data: updateData });
-        if (dto.status === 'APPROVED' || dto.status === 'DECLINED') {
-          await this.mail.sendStatusUpdate({
-            email: updated.email,
-            name: updated.ownerName,
-            registrationId: updated.agroDealerId,
-            registrationType: 'Agro-Dealer',
-            status: dto.status,
-            note: dto.note,
-          });
-        }
+        updated = await this.prisma.agroDealer.update({ where: { id }, data: partnerUpdateData });
+        mailPayload = {
+          email: updated.email,
+          name: updated.ownerName,
+          registrationId: updated.agroDealerId,
+          registrationType: 'Agro-Dealer',
+        };
+        linkedAccountWhere = { agroDealerId: id };
         break;
 
       case 'off-taker':
-        updated = await this.prisma.offTaker.update({ where: { id }, data: updateData });
-        if (dto.status === 'APPROVED' || dto.status === 'DECLINED') {
-          await this.mail.sendStatusUpdate({
-            email: updated.officialEmail,
-            name: updated.contactName,
-            registrationId: updated.offTakerId,
-            registrationType: 'Off-Taker',
-            status: dto.status,
-            note: dto.note,
-          });
-        }
+        updated = await this.prisma.offTaker.update({ where: { id }, data: partnerUpdateData });
+        mailPayload = {
+          email: updated.officialEmail,
+          name: updated.contactName,
+          registrationId: updated.offTakerId,
+          registrationType: 'Off-Taker',
+        };
+        linkedAccountWhere = { offTakerId: id };
         break;
 
       default:
         throw new BadRequestException('Invalid registration type');
+    }
+
+    // Sync linked MobileAccount status immediately and notify in-app
+    if (linkedAccountWhere && (dto.status === 'APPROVED' || dto.status === 'DECLINED' || dto.status === 'INFO_REQUESTED')) {
+      try {
+        const linkedAccount = await this.prisma.mobileAccount.findFirst({
+          where: linkedAccountWhere,
+          select: { id: true, status: true },
+        });
+        if (linkedAccount && linkedAccount.status !== 'DELETED' && linkedAccount.status !== 'SUSPENDED') {
+          const nextMobileStatus = dto.status === 'APPROVED' ? 'ACTIVE' : 'PENDING_APPROVAL';
+          await this.prisma.mobileAccount.update({
+            where: { id: linkedAccount.id },
+            data: { status: nextMobileStatus },
+          });
+          await this.prisma.mobileNotification.create({
+            data: {
+              accountId: linkedAccount.id,
+              type: 'ACCOUNT_STATUS',
+              title:
+                dto.status === 'APPROVED'
+                  ? `${mailPayload?.registrationType ?? 'Account'} Approved`
+                  : dto.status === 'DECLINED'
+                    ? `${mailPayload?.registrationType ?? 'Account'} Declined`
+                    : 'Additional Information Requested',
+              body:
+                dto.status === 'APPROVED'
+                  ? `Your ${mailPayload?.registrationType ?? 'NFSG'} registration (${mailPayload?.registrationId ?? ''}) has been approved. Full access is now enabled.`
+                  : dto.note?.trim()
+                    ? `Update on your ${mailPayload?.registrationType ?? 'NFSG'} registration: ${dto.note.trim()}`
+                    : `Your ${mailPayload?.registrationType ?? 'NFSG'} registration status was updated to ${dto.status}.`,
+              data: { type, id, status: dto.status },
+            },
+          });
+        }
+      } catch {
+        // Non-blocking: registration status is already updated
+      }
+    }
+
+    // Send status email without failing the approval if mail transport is unavailable
+    if (mailPayload?.email && (dto.status === 'APPROVED' || dto.status === 'DECLINED')) {
+      try {
+        await this.mail.sendStatusUpdate({
+          email: mailPayload.email,
+          name: mailPayload.name,
+          registrationId: mailPayload.registrationId,
+          registrationType: mailPayload.registrationType,
+          status: dto.status,
+          note: dto.note,
+        });
+      } catch {
+        // Non-blocking: registration status update succeeded
+      }
     }
 
     return { ...updated, _type: type };
@@ -1143,6 +1229,211 @@ export class AdminService {
                 ? `${farm.name} could not be verified.${body.note ? ' ' + body.note : ''}`
                 : `${farm.name} is being reviewed by NFSG.`,
           data: { farmId: id },
+        },
+      });
+    }
+
+    return updated;
+  }
+
+  // ------- Web Admin Visit Activity Assignments ----------------------------
+
+  async listVisitAssignments(filter: {
+    status?: string;
+    state?: string;
+    lga?: string;
+    wardAgentId?: string;
+  }) {
+    const where: Record<string, any> = {};
+    if (filter.status) where.status = filter.status;
+    if (filter.wardAgentId) where.wardAgentId = filter.wardAgentId;
+    if (filter.state || filter.lga) {
+      where.wardAgent = {
+        ...(filter.state ? { state: { equals: filter.state.trim(), mode: 'insensitive' } } : {}),
+        ...(filter.lga ? { lgaJurisdiction: { equals: filter.lga.trim(), mode: 'insensitive' } } : {}),
+      };
+    }
+    return this.prisma.visitBooking.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+      include: {
+        wardAgent: { select: { id: true, agentId: true, fullName: true, state: true, lgaJurisdiction: true, ward: true } },
+        lgaCoordinator: { select: { id: true, coordinatorId: true, fullName: true } },
+        farmer: { select: { id: true, memberId: true, fullName: true, state: true, lga: true, ward: true, commodity: true } },
+        farm: { select: { id: true, name: true, commodity: true, status: true } },
+      },
+    });
+  }
+
+  async createVisitAssignment(body: {
+    activityName: string;
+    wardAgentId: string;
+    farmerId: string;
+    farmId?: string;
+    scheduledDate: string;
+    timeSlot?: string;
+    purpose?: string;
+    objectives?: string[];
+    note?: string;
+    assignedByName?: string;
+  }) {
+    const activityName = String(body.activityName || '').trim();
+    if (!activityName) throw new BadRequestException('Activity name is required');
+    const scheduled = new Date(body.scheduledDate);
+    if (Number.isNaN(scheduled.getTime())) throw new BadRequestException('Valid scheduledDate is required');
+
+    const [farmer, wardAgent] = await Promise.all([
+      this.prisma.farmer.findUnique({ where: { id: body.farmerId } }),
+      this.prisma.wardAgent.findUnique({
+        where: { id: body.wardAgentId },
+        include: { mobileAccount: { select: { id: true } } },
+      }),
+    ]);
+    if (!farmer) throw new NotFoundException('Farmer not found');
+    if (!wardAgent) throw new NotFoundException('Ward Agent not found');
+
+    const objectives = (
+      body.objectives?.length
+        ? body.objectives
+        : ['Verify farm boundary', 'Capture farm photos', 'Record crop condition & report']
+    )
+      .map((t) => String(t).trim())
+      .filter(Boolean)
+      .map((text, idx) => ({ id: `obj-${Date.now()}-${idx}`, text, completed: false, completedAt: null }));
+
+    const actorName = body.assignedByName?.trim() || 'NFSG Admin';
+    const dateLabel = scheduled.toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' });
+    const timelineEvents = [
+      {
+        id: `evt-${Date.now()}`,
+        type: 'ASSIGNED',
+        title: `Activity Assigned: ${activityName}`,
+        detail: `Scheduled for ${dateLabel}${body.timeSlot ? ` (${body.timeSlot})` : ''} with ${objectives.length} objective(s). Waiting for Ward Agent to accept.`,
+        actorName,
+        actorRole: 'ADMIN',
+        createdAt: new Date().toISOString(),
+      },
+    ];
+
+    const created = await this.prisma.visitBooking.create({
+      data: {
+        activityName,
+        assignedByRole: 'ADMIN',
+        assignedByName: actorName,
+        wardAgentId: wardAgent.id,
+        agentAccountId: wardAgent.mobileAccount?.id || '',
+        farmerId: farmer.id,
+        farmId: body.farmId || null,
+        scheduledDate: scheduled,
+        timeSlot: body.timeSlot?.trim() || null,
+        purpose: body.purpose?.trim() || activityName,
+        objectives: objectives as any,
+        photos: [] as any,
+        timelineEvents: timelineEvents as any,
+        coordinatorNote: body.note?.trim() || null,
+        status: 'PROPOSED',
+        proposedBy: 'ADMIN',
+      },
+    });
+
+    if (wardAgent.mobileAccount?.id) {
+      await this.prisma.mobileNotification.create({
+        data: {
+          accountId: wardAgent.mobileAccount.id,
+          type: 'ACTIVITY_ASSIGNED',
+          title: `New Farm Activity: ${activityName}`,
+          body: `${actorName} assigned you to ${farmer.fullName} on ${dateLabel}. Open to accept, reschedule, or decline.`,
+          data: { bookingId: created.id, farmerId: farmer.id, activityName },
+        },
+      });
+    }
+
+    return created;
+  }
+
+  async reviewVisitAssignmentReschedule(
+    id: string,
+    body: { decision: 'APPROVE' | 'DECLINE'; note?: string; cancelActivity?: boolean },
+  ) {
+    const existing = await this.prisma.visitBooking.findUnique({
+      where: { id },
+      include: {
+        wardAgent: { include: { mobileAccount: { select: { id: true } } } },
+        farmer: { include: { mobileAccount: { select: { id: true } } } },
+      },
+    });
+    if (!existing) throw new NotFoundException('Visit assignment not found');
+    if (existing.status !== 'RESCHEDULE_REQUESTED' || !existing.counterDate) {
+      throw new BadRequestException('No pending reschedule request on this activity');
+    }
+
+    const events = Array.isArray(existing.timelineEvents) ? (existing.timelineEvents as any[]) : [];
+    const newDateLabel = existing.counterDate.toLocaleDateString('en-NG', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+
+    const approved = body.decision === 'APPROVE';
+    const now = new Date();
+    const updated = await this.prisma.visitBooking.update({
+      where: { id },
+      data: approved
+        ? {
+            scheduledDate: existing.counterDate,
+            timeSlot: existing.counterTimeSlot ?? existing.timeSlot,
+            counterDate: null,
+            counterTimeSlot: null,
+            status: 'ACCEPTED',
+            acceptedAt: now,
+            respondedAt: now,
+            coordinatorNote: body.note?.trim() || existing.coordinatorNote,
+            timelineEvents: [
+              ...events,
+              {
+                id: `evt-${Date.now()}`,
+                type: 'RESCHEDULE_APPROVED',
+                title: 'Reschedule Approved — Activity Active',
+                detail: `New date confirmed: ${newDateLabel}${existing.counterTimeSlot ? ` (${existing.counterTimeSlot})` : ''}.`,
+                actorName: 'NFSG Admin',
+                actorRole: 'ADMIN',
+                createdAt: now.toISOString(),
+              },
+            ] as any,
+          }
+        : {
+            counterDate: null,
+            counterTimeSlot: null,
+            status: body.cancelActivity ? 'CANCELLED' : 'PROPOSED',
+            coordinatorNote: body.note?.trim() || existing.coordinatorNote,
+            timelineEvents: [
+              ...events,
+              {
+                id: `evt-${Date.now()}`,
+                type: 'RESCHEDULE_DECLINED',
+                title: body.cancelActivity ? 'Reschedule Declined & Cancelled' : 'Reschedule Declined',
+                detail: body.note?.trim() || 'Reschedule request was declined.',
+                actorName: 'NFSG Admin',
+                actorRole: 'ADMIN',
+                createdAt: now.toISOString(),
+              },
+            ] as any,
+          },
+    });
+
+    if (existing.wardAgent.mobileAccount?.id) {
+      await this.prisma.mobileNotification.create({
+        data: {
+          accountId: existing.wardAgent.mobileAccount.id,
+          type: 'ACTIVITY_UPDATE',
+          title: approved
+            ? `New Date Approved: ${existing.activityName}`
+            : `Reschedule Declined: ${existing.activityName}`,
+          body: approved
+            ? `NFSG Admin approved your reschedule request for ${newDateLabel}.`
+            : `NFSG Admin declined your reschedule request.${body.note ? ` Note: ${body.note}` : ''}`,
+          data: { bookingId: updated.id, status: updated.status },
         },
       });
     }

@@ -2,7 +2,16 @@ import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@ne
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
 import { AllowPendingAccount, AuthedMobileAccount, CurrentMobileAccount, MobileAuthGuard, MobileRoles } from '../common/mobile-auth.guard';
-import { AssignWardAgentDto, FieldVisitDto, PageQueryDto } from '../dto/mobile.dto';
+import {
+  AgentUpdateBookingDto,
+  AppendVisitPhotosDto,
+  AssignWardAgentDto,
+  CreateActivityAssignmentDto,
+  CreateVisitBookingDto,
+  FieldVisitDto,
+  PageQueryDto,
+  ReviewRescheduleDto,
+} from '../dto/mobile.dto';
 import { LgaCoordinatorService, WardAgentService } from './field.service';
 
 @ApiTags('Mobile Ward Agent')
@@ -40,6 +49,33 @@ export class WardAgentController {
   }
   @Post('visits') createVisit(@CurrentMobileAccount() a: AuthedMobileAccount, @Body() body: FieldVisitDto) {
     return this.svc.createVisit(a, body);
+  }
+  @AllowPendingAccount()
+  @Patch('visits/:id/photos') appendVisitPhotos(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') id: string,
+    @Body() body: AppendVisitPhotosDto,
+  ) {
+    return this.svc.appendVisitPhotos(a, id, body.photos);
+  }
+  @AllowPendingAccount()
+  @Get('bookings') bookings(@CurrentMobileAccount() a: AuthedMobileAccount) {
+    return this.svc.listBookings(a);
+  }
+  @AllowPendingAccount()
+  @Post('bookings') createBooking(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Body() body: CreateVisitBookingDto,
+  ) {
+    return this.svc.createBooking(a, body);
+  }
+  @AllowPendingAccount()
+  @Patch('bookings/:id') updateBooking(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') id: string,
+    @Body() body: AgentUpdateBookingDto,
+  ) {
+    return this.svc.updateBooking(a, id, body);
   }
   @Post('farmers/:id/farms') createFarmerFarm(
     @CurrentMobileAccount() a: AuthedMobileAccount,
@@ -92,5 +128,36 @@ export class LgaCoordinatorController {
     @Body() body: { decision: 'VERIFIED' | 'REJECTED'; measurementId?: string; verifiedAreaHa?: number; note?: string },
   ) {
     return this.svc.reviewFarm(a, farmId, body);
+  }
+
+  @AllowPendingAccount()
+  @Get('assignments') listAssignments(@CurrentMobileAccount() a: AuthedMobileAccount) {
+    return this.svc.listActivityAssignments(a);
+  }
+
+  @AllowPendingAccount()
+  @Post('assignments') createAssignment(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Body() body: CreateActivityAssignmentDto,
+  ) {
+    return this.svc.createActivityAssignment(a, body);
+  }
+
+  @AllowPendingAccount()
+  @Patch('assignments/:id/review-reschedule') reviewReschedule(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') id: string,
+    @Body() body: ReviewRescheduleDto,
+  ) {
+    return this.svc.reviewAssignmentReschedule(a, id, body);
+  }
+
+  @AllowPendingAccount()
+  @Patch('assignments/:id/cancel') cancelAssignment(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') id: string,
+    @Body() body: { note?: string },
+  ) {
+    return this.svc.cancelActivityAssignment(a, id, body?.note);
   }
 }

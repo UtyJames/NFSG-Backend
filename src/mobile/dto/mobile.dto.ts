@@ -282,6 +282,59 @@ export class FieldVisitDto {
   @IsOptional() @IsString() @MaxLength(64) clientId?: string;
 }
 
+export class AppendVisitPhotosDto {
+  @IsArray() @ArrayMaxSize(10) @IsString({ each: true }) photos: string[];
+}
+
+export class CreateVisitBookingDto {
+  @IsString() farmerId: string;
+  @IsOptional() @IsString() farmId?: string;
+  @IsString() scheduledDate: string;
+  @IsOptional() @IsString() @MaxLength(60) timeSlot?: string;
+  @IsOptional() @IsString() @MaxLength(140) purpose?: string;
+  @IsOptional() @IsString() @MaxLength(1000) agentNote?: string;
+  @IsOptional() @IsString() @MaxLength(64) clientId?: string;
+}
+
+export class AgentUpdateBookingDto {
+  @IsIn(['ACCEPT', 'ACCEPT_COUNTER', 'RESCHEDULE', 'DECLINE', 'CANCEL', 'COMPLETE', 'TOGGLE_OBJECTIVE', 'ADD_PHOTOS'])
+  action: 'ACCEPT' | 'ACCEPT_COUNTER' | 'RESCHEDULE' | 'DECLINE' | 'CANCEL' | 'COMPLETE' | 'TOGGLE_OBJECTIVE' | 'ADD_PHOTOS';
+  @IsOptional() @IsString() scheduledDate?: string;
+  @IsOptional() @IsString() @MaxLength(60) timeSlot?: string;
+  @IsOptional() @IsString() @MaxLength(1000) agentNote?: string;
+  @IsOptional() @IsString() visitId?: string;
+  @IsOptional() @IsString() objectiveId?: string;
+  @IsOptional() @IsBoolean() completed?: boolean;
+  @IsOptional() @IsArray() @ArrayMaxSize(10) @IsString({ each: true }) photos?: string[];
+}
+
+export class CreateActivityAssignmentDto {
+  @IsString() @Length(2, 160) activityName: string;
+  @IsString() wardAgentId: string;
+  @IsString() farmerId: string;
+  @IsOptional() @IsString() farmId?: string;
+  @IsString() scheduledDate: string;
+  @IsOptional() @IsString() @MaxLength(60) timeSlot?: string;
+  @IsOptional() @IsString() @MaxLength(140) purpose?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) objectives?: string[];
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+
+export class ReviewRescheduleDto {
+  @IsIn(['APPROVE', 'DECLINE'])
+  decision: 'APPROVE' | 'DECLINE';
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+  @IsOptional() @IsBoolean() cancelActivity?: boolean;
+}
+
+export class FarmerRespondBookingDto {
+  @IsIn(['ACCEPT', 'REJECT', 'RESCHEDULE'])
+  decision: 'ACCEPT' | 'REJECT' | 'RESCHEDULE';
+  @IsOptional() @IsString() counterDate?: string;
+  @IsOptional() @IsString() @MaxLength(60) counterTimeSlot?: string;
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+
 export class PageQueryDto {
   @IsOptional() @IsString() @MaxLength(80) search?: string;
   @IsOptional() @IsString() @MaxLength(80) ward?: string;
@@ -371,11 +424,17 @@ export class IdentityDecisionDto {
 
 export class CompleteOnboardingDto {
   @IsOptional() @IsString() @MaxLength(500) avatarUrl?: string;
-  @IsOptional() @IsString() @Length(3, 120) fullName?: string;
+  @IsOptional() @IsString() @Length(2, 120) fullName?: string;
+  @IsOptional() @IsString() @MaxLength(25) phoneNumber?: string;
+  @IsOptional() @IsString() @MaxLength(160) companyName?: string;
+  @IsOptional() @IsString() @MaxLength(120) contactName?: string;
+  @IsOptional() @IsString() @MaxLength(80) rcNumber?: string;
+  @IsOptional() @IsString() @MaxLength(120) lgaCovered?: string;
   @IsOptional() @IsIn(['MALE', 'FEMALE', 'OTHER']) gender?: string;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) dateOfBirth?: string;
   @IsOptional() @Matches(/^\d{11}$/, { message: 'NIN must be 11 digits' }) nin?: string;
   @IsOptional() @IsString() @Length(5, 40) vin?: string;
+  @IsOptional() @IsString() @MaxLength(120) appointmentSlipRef?: string;
   @IsOptional() @IsString() @MaxLength(160) recommendedBy?: string;
   @IsOptional() @IsString() @Length(2, 60) state?: string;
   @IsOptional() @IsString() @Length(2, 80) lga?: string;

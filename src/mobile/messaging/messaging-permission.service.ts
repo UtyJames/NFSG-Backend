@@ -205,6 +205,34 @@ export class MessagingPermissionService {
       };
     }
 
+    if (account.role === 'AGRO_DEALER' && account.agroDealer) {
+      const ad = account.agroDealer;
+      return {
+        accountId: account.id,
+        entityId: ad.id,
+        displayName: ad.businessName,
+        role: account.role,
+        subtitle: `Agro-Dealer • ${ad.lga}, ${ad.state}`,
+        avatarUrl: account.avatarUrl,
+        online,
+        badge: ad.agroDealerId,
+      };
+    }
+
+    if (account.role === 'OFF_TAKER' && account.offTaker) {
+      const o = account.offTaker;
+      return {
+        accountId: account.id,
+        entityId: o.id,
+        displayName: o.companyName,
+        role: account.role,
+        subtitle: `Off-Taker • ${o.contactName}`,
+        avatarUrl: account.avatarUrl,
+        online,
+        badge: o.offTakerId,
+      };
+    }
+
     if (account.adminUser) {
       return {
         accountId: account.id,
@@ -1043,11 +1071,18 @@ export class MessagingPermissionService {
       return { groups: groups.filter((g) => g.items.length > 0) };
     }
 
-    if (account.role === 'SUPPLIER' || account.role === 'DISTRIBUTOR') {
+    if (
+      account.role === 'SUPPLIER' ||
+      account.role === 'DISTRIBUTOR' ||
+      account.role === 'AGRO_DEALER' ||
+      account.role === 'OFF_TAKER' ||
+      account.role === 'WARD_AGENT' ||
+      account.role === 'LGA_COORDINATOR'
+    ) {
       const admins = await this.prisma.adminUser.findMany({
-        where: { mobileAccount: { isNot: null } },
         include: { mobileAccount: { select: { id: true, avatarUrl: true } } },
-        take: 5,
+        orderBy: { createdAt: 'asc' },
+        take: 8,
       });
       if (admins.length) {
         groups.push({
@@ -1058,7 +1093,7 @@ export class MessagingPermissionService {
               entityType: 'ADMIN',
               entityId: u.id,
               displayName: u.fullName,
-              subtitle: 'Reply to farmers in existing Chats or contact Support',
+              subtitle: 'NFSG Secretariat Support & Onboarding Help',
               roleLabel: 'Secretariat',
               badge: u.role,
               avatarUrl: u.mobileAccount?.avatarUrl ?? null,
@@ -1073,6 +1108,10 @@ export class MessagingPermissionService {
         });
       }
       return { groups: groups.filter((g) => g.items.length > 0) };
+    }
+
+    if (account.role !== 'STAFF' && account.role !== 'SUPER_ADMIN') {
+      return { groups: [] };
     }
 
     // STAFF / SUPER_ADMIN can reach coordinators, ward agents, partners, or farmers

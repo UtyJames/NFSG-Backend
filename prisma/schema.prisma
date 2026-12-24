@@ -95,6 +95,7 @@ model Farmer {
   mobileAccount    MobileAccount?
   farms            Farm[]
   agentAssignment  FarmerAgentAssignment?
+  visitBookings    VisitBooking[]
 
   @@index([phoneNumber])
   @@index([email])
@@ -212,6 +213,7 @@ model LgaCoordinator {
   updatedAt          DateTime           @updatedAt
 
   mobileAccount      MobileAccount?
+  visitAssignments   VisitBooking[]
 
   @@index([phoneNumber])
   @@index([verificationCode])
@@ -260,6 +262,7 @@ model WardAgent {
   mobileAccount      MobileAccount?
   assignedFarmers    FarmerAgentAssignment[]
   mappedFarms        Farm[]
+  visitBookings      VisitBooking[]
 
   @@index([phoneNumber])
   @@index([verificationCode])
@@ -322,6 +325,15 @@ enum FieldVisitStatus {
   SUBMITTED
   APPROVED
   REJECTED
+}
+
+enum VisitBookingStatus {
+  PROPOSED
+  ACCEPTED
+  RESCHEDULE_REQUESTED
+  REJECTED
+  COMPLETED
+  CANCELLED
 }
 
 model MobileAccount {
@@ -459,6 +471,7 @@ model Farm {
 
   measurements   FarmMeasurement[]
   visits         FieldVisit[]
+  visitBookings  VisitBooking[]
   conversations  Conversation[]
 
   @@index([farmerId])
@@ -525,6 +538,48 @@ model FieldVisit {
   @@index([wardAgentId])
   @@index([farmId])
   @@map("mobile_field_visits")
+}
+
+model VisitBooking {
+  id               String             @id @default(cuid())
+  activityName     String             @default("Farm Field Visit")
+  assignedByRole   String             @default("LGA_COORDINATOR") // LGA_COORDINATOR | ADMIN | AGENT
+  assignedById     String?
+  assignedByName   String?
+  lgaCoordinatorId String?
+  lgaCoordinator   LgaCoordinator?    @relation(fields: [lgaCoordinatorId], references: [id], onDelete: SetNull)
+  wardAgentId      String
+  wardAgent        WardAgent          @relation(fields: [wardAgentId], references: [id], onDelete: Cascade)
+  agentAccountId   String
+  farmerId         String
+  farmer           Farmer             @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+  farmId           String?
+  farm             Farm?              @relation(fields: [farmId], references: [id], onDelete: SetNull)
+  scheduledDate    DateTime
+  timeSlot         String?
+  purpose          String?
+  objectives       Json?              // { id, text, completed, completedAt }[]
+  photos           Json?              // string[] of farm activity photo URLs
+  timelineEvents   Json?              // { id, type, title, detail, actorName, actorRole, createdAt }[]
+  coordinatorNote  String?
+  agentNote        String?
+  status           VisitBookingStatus @default(PROPOSED)
+  proposedBy       String             @default("LGA_COORDINATOR")
+  farmerNote       String?
+  counterDate      DateTime?
+  counterTimeSlot  String?
+  acceptedAt       DateTime?
+  respondedAt      DateTime?
+  visitId          String?
+  clientId         String?            @unique
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@index([wardAgentId, scheduledDate])
+  @@index([lgaCoordinatorId, scheduledDate])
+  @@index([farmerId, scheduledDate])
+  @@index([status])
+  @@map("mobile_visit_bookings")
 }
 
 model Announcement {

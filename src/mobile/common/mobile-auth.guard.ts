@@ -10,6 +10,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { MobileRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { generateId, generateVerificationCode } from '../../common/utils/id.util';
 import { MobileTokenService } from './mobile-token.service';
 
 export const MOBILE_ROLES_KEY = 'mobileRoles';
@@ -71,6 +72,9 @@ export class MobileAuthGuard implements CanActivate {
     if (!account) throw new UnauthorizedException('Account not found');
     if (account.status === 'DELETED') throw new ForbiddenException('This account has been deleted.');
     if (account.status === 'SUSPENDED') throw new ForbiddenException('This account has been suspended. Contact NFSG support.');
+
+    // Self-heal any non-farmer account created without its linked entity row
+    account = await ensureRoleEntityRecord(this.prisma, account);
 
     // Re-derive role/approval live from authoritative records in the existing database.
     const nextRole = authoritativeRole(account);
@@ -169,3 +173,100 @@ export function effectiveStatus(account: AuthedMobileAccount) {
 
 /** Case-insensitive equality filter helper for legacy free-text location columns. */
 export const ieq = (value: string) => ({ equals: value.trim(), mode: 'insensitive' as const });
+
+/**
+ * Ensures WARD_AGENT and LGA_COORDINATOR mobile accounts always have a linked
+ * WardAgent / LgaCoordinator entity record so they appear on the Admin Dashboard
+ * and can use field endpoints and onboarding cleanly.
+ */
+export async function ensureRoleEntityRecord(
+  prisma: PrismaService,
+  account: AuthedMobileAccount,
+): Promise<AuthedMobileAccount> {
+  if (account.adminUserId || account.status === 'DELETED') return account;
+
+  const targetRole =
+    account.role === 'WARD_AGENT' || account.intendedRole === 'WARD_AGENT'
+      ? 'WARD_AGENT'
+      : account.role === 'LGA_COORDINATOR' || account.intendedRole === 'LGA_COORDINATOR'
+        ? 'LGA_COORDINATOR'
+        : null;
+
+  if (targetRole === 'WARD_AGENT' && !account.wardAgentId && !account.lgaCoordinatorId) {
+    const cleanEmail = account.email && !account.email.endsWith('.invalid') ? account.email.trim() : '';
+    const existing = await prisma.wardAgent.findFirst({
+      where: {
+        mobileAccount: null,
+        OR: [
+          ...(cleanEmail ? [{ email: { equals: cleanEmail, mode: 'insensitive' as const } }] : []),
+          ...(account.phoneNumber ? [{ phoneNumber: account.phoneNumber }] : []),
+        ],
+      },
+    });
+    const wardAgent =
+      existing ??
+      (await prisma.wardAgent.create({
+        data: {
+          agentId: generateId('NFSG-WARD'),
+          verificationCode: generateVerificationCode(),
+          fullName: (account.fullName || cleanEmail.split('@')[0] || 'Ward Agent').trim(),
+          phoneNumber: account.phoneNumber || '',
+          email: cleanEmail || account.email,
+          nin: '',
+          appointmentSlipRef: '',
+          state: (account.state || '').trim(),
+          lgaJurisdiction: (account.lga || '').trim(),
+          status: 'PENDING',
+        },
+      }));
+    return prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: {
+        wardAgentId: wardAgent.id,
+        role: 'WARD_AGENT',
+        claimStatus: 'VERIFIED',
+      },
+      include: mobileAccountInclude,
+    });
+  }
+
+  if (targetRole === 'LGA_COORDINATOR' && !account.lgaCoordinatorId) {
+    const cleanEmail = account.email && !account.email.endsWith('.invalid') ? account.email.trim() : '';
+    const existing = await prisma.lgaCoordinator.findFirst({
+      where: {
+        mobileAccount: null,
+        OR: [
+          ...(cleanEmail ? [{ email: { equals: cleanEmail, mode: 'insensitive' as const } }] : []),
+          ...(account.phoneNumber ? [{ phoneNumber: account.phoneNumber }] : []),
+        ],
+      },
+    });
+    const coordinator =
+      existing ??
+      (await prisma.lgaCoordinator.create({
+        data: {
+          coordinatorId: generateId('NFSG-LGA'),
+          verificationCode: generateVerificationCode(),
+          fullName: (account.fullName || cleanEmail.split('@')[0] || 'LGA Coordinator').trim(),
+          phoneNumber: account.phoneNumber || '',
+          email: cleanEmail || account.email,
+          nin: '',
+          appointmentSlipRef: '',
+          state: (account.state || '').trim(),
+          lgaJurisdiction: (account.lga || '').trim(),
+          status: 'PENDING',
+        },
+      }));
+    return prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: {
+        lgaCoordinatorId: coordinator.id,
+        role: 'LGA_COORDINATOR',
+        claimStatus: 'VERIFIED',
+      },
+      include: mobileAccountInclude,
+    });
+  }
+
+  return account;
+}

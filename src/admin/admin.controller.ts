@@ -107,6 +107,46 @@ export class AdminController {
     return this.adminService.bulkUploadFarmers(body.records || []);
   }
 
+  @Get('visit-assignments')
+  @ApiOperation({ summary: 'List all farm visit activity assignments' })
+  listVisitAssignments(
+    @Query('status') status?: string,
+    @Query('state') state?: string,
+    @Query('lga') lga?: string,
+    @Query('wardAgentId') wardAgentId?: string,
+  ) {
+    return this.adminService.listVisitAssignments({ status, state, lga, wardAgentId });
+  }
+
+  @Post('visit-assignments')
+  @ApiOperation({ summary: 'Assign a ward agent to a farmer with an activity name, objectives, and date' })
+  createVisitAssignment(
+    @Body()
+    body: {
+      activityName: string;
+      wardAgentId: string;
+      farmerId: string;
+      farmId?: string;
+      scheduledDate: string;
+      timeSlot?: string;
+      purpose?: string;
+      objectives?: string[];
+      note?: string;
+      assignedByName?: string;
+    },
+  ) {
+    return this.adminService.createVisitAssignment(body);
+  }
+
+  @Patch('visit-assignments/:id/review-reschedule')
+  @ApiOperation({ summary: 'Approve or decline a ward agent reschedule request for a farm activity' })
+  reviewVisitAssignmentReschedule(
+    @Param('id') id: string,
+    @Body() body: { decision: 'APPROVE' | 'DECLINE'; note?: string; cancelActivity?: boolean },
+  ) {
+    return this.adminService.reviewVisitAssignmentReschedule(id, body);
+  }
+
   @Get('charts')
   @ApiOperation({ summary: 'Get chart data: state breakdowns and type ratio' })
   getChartData() {

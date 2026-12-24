@@ -29,6 +29,7 @@ import {
   AuthedMobileAccount,
   authoritativeRole,
   effectiveStatus,
+  ensureRoleEntityRecord,
   mobileAccountInclude,
 } from '../common/mobile-auth.guard';
 import { SmsService } from '../common/sms.service';
@@ -1051,6 +1052,8 @@ export class MobileAuthService {
       );
     }
 
+    account = await ensureRoleEntityRecord(this.prisma, account);
+
     const role = authoritativeRole(account);
     const status = effectiveStatus({ ...account, role });
     if (role !== account.role || status !== account.status) {
@@ -1368,6 +1371,58 @@ export class MobileAuthService {
           role: registrationDraft.role as MobileRole,
         };
 
+        if (registrationDraft.role === 'WARD_AGENT') {
+          const wardAgent = await this.prisma.wardAgent.create({
+            data: {
+              agentId: generateId('NFSG-WARD'),
+              verificationCode: generateVerificationCode(),
+              fullName: registrationDraft.fullName,
+              phoneNumber: draftPhone || registrationDraft.phoneNumber,
+              email: registrationDraft.email,
+              nin: '',
+              appointmentSlipRef: '',
+              state: registrationDraft.state,
+              lgaJurisdiction: registrationDraft.lga,
+              status: 'PENDING',
+            },
+          });
+          return await this.prisma.mobileAccount.create({
+            data: {
+              ...accountBase,
+              wardAgentId: wardAgent.id,
+              claimStatus: 'VERIFIED',
+              status: 'PENDING_APPROVAL',
+            },
+            include: mobileAccountInclude,
+          });
+        }
+
+        if (registrationDraft.role === 'LGA_COORDINATOR') {
+          const lgaCoordinator = await this.prisma.lgaCoordinator.create({
+            data: {
+              coordinatorId: generateId('NFSG-LGA'),
+              verificationCode: generateVerificationCode(),
+              fullName: registrationDraft.fullName,
+              phoneNumber: draftPhone || registrationDraft.phoneNumber,
+              email: registrationDraft.email,
+              nin: '',
+              appointmentSlipRef: '',
+              state: registrationDraft.state,
+              lgaJurisdiction: registrationDraft.lga,
+              status: 'PENDING',
+            },
+          });
+          return await this.prisma.mobileAccount.create({
+            data: {
+              ...accountBase,
+              lgaCoordinatorId: lgaCoordinator.id,
+              claimStatus: 'VERIFIED',
+              status: 'PENDING_APPROVAL',
+            },
+            include: mobileAccountInclude,
+          });
+        }
+
         if (registrationDraft.role === 'SUPPLIER') {
           const supplier = await this.prisma.supplier.create({
             data: {
@@ -1624,6 +1679,8 @@ export class MobileAuthService {
   // ── Role-based onboarding completion (in-place updates, never alters role) ─
 
   async completeOnboarding(account: AuthedMobileAccount, dto: CompleteOnboardingDto) {
+    account = await ensureRoleEntityRecord(this.prisma, account);
+
     if (account.role === 'FARMER' && !account.farmer) {
       throw new ForbiddenException('Register or link your farmer record before completing onboarding.');
     }
@@ -1646,18 +1703,28 @@ export class MobileAuthService {
       }
     } else if (account.role === 'WARD_AGENT' && account.wardAgent) {
       const wardUpdate: Record<string, any> = {};
-      if (dto.ward && !account.wardAgent.ward) wardUpdate.ward = dto.ward;
-      if (!account.wardAgent.fullName && dto.fullName) wardUpdate.fullName = dto.fullName;
-      if (!account.wardAgent.vin && dto.vin) wardUpdate.vin = dto.vin;
-      if (!account.wardAgent.recommendedBy && dto.recommendedBy) wardUpdate.recommendedBy = dto.recommendedBy;
+      if (dto.fullName?.trim()) wardUpdate.fullName = dto.fullName.trim();
+      if (dto.phoneNumber?.trim()) wardUpdate.phoneNumber = dto.phoneNumber.trim();
+      if (dto.state?.trim()) wardUpdate.state = dto.state.trim();
+      if (dto.lga?.trim()) wardUpdate.lgaJurisdiction = dto.lga.trim();
+      if (dto.ward !== undefined && dto.ward.trim()) wardUpdate.ward = dto.ward.trim();
+      if (dto.nin?.trim()) wardUpdate.nin = dto.nin.trim();
+      if (dto.vin?.trim()) wardUpdate.vin = dto.vin.trim();
+      if (dto.appointmentSlipRef?.trim()) wardUpdate.appointmentSlipRef = dto.appointmentSlipRef.trim();
+      if (dto.recommendedBy?.trim()) wardUpdate.recommendedBy = dto.recommendedBy.trim();
       if (Object.keys(wardUpdate).length) {
         await this.prisma.wardAgent.update({ where: { id: account.wardAgent.id }, data: wardUpdate });
       }
     } else if (account.role === 'LGA_COORDINATOR' && account.lgaCoordinator) {
       const lgaUpdate: Record<string, any> = {};
-      if (!account.lgaCoordinator.fullName && dto.fullName) lgaUpdate.fullName = dto.fullName;
-      if (!account.lgaCoordinator.vin && dto.vin) lgaUpdate.vin = dto.vin;
-      if (!account.lgaCoordinator.recommendedBy && dto.recommendedBy) lgaUpdate.recommendedBy = dto.recommendedBy;
+      if (dto.fullName?.trim()) lgaUpdate.fullName = dto.fullName.trim();
+      if (dto.phoneNumber?.trim()) lgaUpdate.phoneNumber = dto.phoneNumber.trim();
+      if (dto.state?.trim()) lgaUpdate.state = dto.state.trim();
+      if (dto.lga?.trim()) lgaUpdate.lgaJurisdiction = dto.lga.trim();
+      if (dto.nin?.trim()) lgaUpdate.nin = dto.nin.trim();
+      if (dto.vin?.trim()) lgaUpdate.vin = dto.vin.trim();
+      if (dto.appointmentSlipRef?.trim()) lgaUpdate.appointmentSlipRef = dto.appointmentSlipRef.trim();
+      if (dto.recommendedBy?.trim()) lgaUpdate.recommendedBy = dto.recommendedBy.trim();
       if (Object.keys(lgaUpdate).length) {
         await this.prisma.lgaCoordinator.update({ where: { id: account.lgaCoordinator.id }, data: lgaUpdate });
       }
@@ -1672,14 +1739,24 @@ export class MobileAuthService {
       }
     } else if (account.role === 'DISTRIBUTOR' && account.distributor) {
       const distributorUpdate: Record<string, any> = {};
-      if (dto.storeAddress) distributorUpdate.storeAddress = dto.storeAddress;
-      if (dto.naidaCertificateUrl) distributorUpdate.naidaCertificateUrl = dto.naidaCertificateUrl;
+      const contact = (dto.contactName || dto.fullName || '').trim();
+      if (contact) distributorUpdate.name = contact;
+      if (dto.companyName?.trim()) distributorUpdate.companyName = dto.companyName.trim();
+      if (dto.rcNumber?.trim()) distributorUpdate.rcNumber = dto.rcNumber.trim();
+      if (dto.phoneNumber?.trim()) distributorUpdate.phoneNumber = dto.phoneNumber.trim();
+      if (dto.state?.trim()) distributorUpdate.state = dto.state.trim();
+      if (dto.lgaCovered?.trim()) distributorUpdate.lgaCovered = dto.lgaCovered.trim();
+      if (dto.storeAddress?.trim()) distributorUpdate.storeAddress = dto.storeAddress.trim();
+      if (dto.naidaCertificateUrl?.trim()) distributorUpdate.naidaCertificateUrl = dto.naidaCertificateUrl.trim();
       if (Object.keys(distributorUpdate).length) {
         await this.prisma.distributor.update({ where: { id: account.distributor.id }, data: distributorUpdate });
       }
     } else if ((account.role === 'STAFF' || account.role === 'SUPER_ADMIN') && account.adminUser) {
-      if (dto.fullName) {
-        await this.prisma.adminUser.update({ where: { id: account.adminUser.id }, data: { fullName: dto.fullName } });
+      if (dto.fullName?.trim()) {
+        await this.prisma.adminUser.update({
+          where: { id: account.adminUser.id },
+          data: { fullName: dto.fullName.trim() },
+        });
       }
     }
 
@@ -1687,6 +1764,9 @@ export class MobileAuthService {
       where: { id: account.id },
       data: {
         ...(dto.avatarUrl !== undefined ? { avatarUrl: dto.avatarUrl } : {}),
+        ...(dto.fullName?.trim() ? { fullName: dto.fullName.trim() } : {}),
+        ...(dto.state?.trim() ? { state: dto.state.trim() } : {}),
+        ...(dto.lga?.trim() ? { lga: dto.lga.trim() } : {}),
         ...(dto.nin && account.ninStatus === 'NOT_SUBMITTED' ? { ninStatus: 'PENDING' } : {}),
       },
     });
@@ -1728,7 +1808,8 @@ export class MobileAuthService {
   }
 
   async getSession(account: AuthedMobileAccount) {
-    return buildSession(this.prisma, account);
+    const healed = await ensureRoleEntityRecord(this.prisma, account);
+    return buildSession(this.prisma, healed);
   }
 
   async updateAvatar(account: AuthedMobileAccount, avatarUrl: string) {
@@ -1939,6 +2020,8 @@ export class MobileAuthService {
         code: 'ACCOUNT_SUSPENDED',
       });
     }
+
+    account = await ensureRoleEntityRecord(this.prisma, account);
 
     const role = authoritativeRole(account);
     const status = effectiveStatus({ ...account, role });

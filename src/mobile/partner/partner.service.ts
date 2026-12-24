@@ -98,9 +98,15 @@ export class PartnerService {
       include: { products: { orderBy: { createdAt: 'desc' } } },
     });
 
-    if (logoUrl && !account.avatarUrl) {
-      await this.prisma.mobileAccount.update({ where: { id: account.id }, data: { avatarUrl: logoUrl } });
-    }
+    await this.prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: {
+        ...(body.logoUrl !== undefined && logoUrl ? { avatarUrl: logoUrl } : {}),
+        ...(companyName ? { fullName: companyName } : {}),
+        ...(state ? { state } : {}),
+        ...(lga ? { lga } : {}),
+      },
+    });
 
     const refreshedAccount = await this.prisma.mobileAccount.findUniqueOrThrow({
       where: { id: account.id },
@@ -288,9 +294,15 @@ export class PartnerService {
       },
     });
 
-    if (logoUrl && !account.avatarUrl) {
-      await this.prisma.mobileAccount.update({ where: { id: account.id }, data: { avatarUrl: logoUrl } });
-    }
+    await this.prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: {
+        ...(body.logoUrl !== undefined && logoUrl ? { avatarUrl: logoUrl } : {}),
+        ...(businessName ? { fullName: businessName } : {}),
+        ...(state ? { state } : {}),
+        ...(lga ? { lga } : {}),
+      },
+    });
 
     const refreshedAccount = await this.prisma.mobileAccount.findUniqueOrThrow({
       where: { id: account.id },
@@ -408,9 +420,15 @@ export class PartnerService {
       },
     });
 
-    if (logoUrl && !account.avatarUrl) {
-      await this.prisma.mobileAccount.update({ where: { id: account.id }, data: { avatarUrl: logoUrl } });
-    }
+    await this.prisma.mobileAccount.update({
+      where: { id: account.id },
+      data: {
+        ...(body.logoUrl !== undefined && logoUrl ? { avatarUrl: logoUrl } : {}),
+        ...(companyName ? { fullName: companyName } : {}),
+        ...(state ? { state } : {}),
+        ...(lga ? { lga } : {}),
+      },
+    });
 
     const refreshedAccount = await this.prisma.mobileAccount.findUniqueOrThrow({
       where: { id: account.id },
