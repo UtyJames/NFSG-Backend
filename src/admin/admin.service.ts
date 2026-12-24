@@ -21,6 +21,14 @@ export class AdminService {
   // ------- Dashboard Metrics -----------------------------------------------
 
   async getDashboardStats() {
+    // Nigeria (WAT = UTC+1) midnight boundary for "New Today"
+    const WAT_OFFSET_MS = 60 * 60 * 1000;
+    const nowWat = new Date(Date.now() + WAT_OFFSET_MS);
+    const startOfToday = new Date(
+      Date.UTC(nowWat.getUTCFullYear(), nowWat.getUTCMonth(), nowWat.getUTCDate()) - WAT_OFFSET_MS,
+    );
+    const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
     const [
       farmers,
       awaitingDistributionFarmers,
@@ -33,6 +41,31 @@ export class AdminService {
       offTakers,
       pendingProducts,
       openProcurement,
+      // Today counts per role
+      todayFarmers,
+      todaySuppliers,
+      todayDistributors,
+      todayLgaCoords,
+      todayWardAgents,
+      todayAgroDealers,
+      todayOffTakers,
+      // Last 24h counts per role
+      live24Farmers,
+      live24Suppliers,
+      live24Distributors,
+      live24LgaCoords,
+      live24WardAgents,
+      live24AgroDealers,
+      live24OffTakers,
+      // Latest live signups across all 7 roles
+      recentFarmers,
+      recentSuppliers,
+      recentDistributors,
+      recentLgaCoords,
+      recentWardAgents,
+      recentAgroDealers,
+      recentOffTakers,
+      mobileAccountsCount,
     ] = await Promise.all([
       this.prisma.farmer.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.farmer.count({ where: { category: 'AWAITING_DISTRIBUTION' } }),
@@ -45,6 +78,59 @@ export class AdminService {
       this.prisma.offTaker.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.supplierProduct.count({ where: { status: 'PENDING' } }),
       this.prisma.procurementRequest.count({ where: { status: { in: ['SUBMITTED', 'UNDER_REVIEW'] } } }),
+      // Today
+      this.prisma.farmer.count({ where: { createdAt: { gte: startOfToday } } }),
+      this.prisma.supplier.count({ where: { createdAt: { gte: startOfToday } } }),
+      this.prisma.distributor.count({ where: { createdAt: { gte: startOfToday } } }),
+      this.prisma.lgaCoordinator.count({ where: { createdAt: { gte: startOfToday } } }),
+      this.prisma.wardAgent.count({ where: { createdAt: { gte: startOfToday } } }),
+      this.prisma.agroDealer.count({ where: { createdAt: { gte: startOfToday } } }),
+      this.prisma.offTaker.count({ where: { createdAt: { gte: startOfToday } } }),
+      // Last 24h
+      this.prisma.farmer.count({ where: { createdAt: { gte: last24h } } }),
+      this.prisma.supplier.count({ where: { createdAt: { gte: last24h } } }),
+      this.prisma.distributor.count({ where: { createdAt: { gte: last24h } } }),
+      this.prisma.lgaCoordinator.count({ where: { createdAt: { gte: last24h } } }),
+      this.prisma.wardAgent.count({ where: { createdAt: { gte: last24h } } }),
+      this.prisma.agroDealer.count({ where: { createdAt: { gte: last24h } } }),
+      this.prisma.offTaker.count({ where: { createdAt: { gte: last24h } } }),
+      // Latest signups
+      this.prisma.farmer.findMany({
+        take: 6,
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, fullName: true, memberId: true, state: true, lga: true, status: true, createdAt: true, mobileAccount: { select: { avatarUrl: true } } },
+      }),
+      this.prisma.supplier.findMany({
+        take: 4,
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, companyName: true, repName: true, supplierId: true, state: true, lga: true, status: true, createdAt: true, mobileAccount: { select: { avatarUrl: true } } },
+      }),
+      this.prisma.distributor.findMany({
+        take: 4,
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, companyName: true, name: true, distributorId: true, state: true, lgaCovered: true, status: true, createdAt: true, mobileAccount: { select: { avatarUrl: true } } },
+      }),
+      this.prisma.lgaCoordinator.findMany({
+        take: 4,
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, fullName: true, coordinatorId: true, state: true, lgaJurisdiction: true, status: true, createdAt: true, mobileAccount: { select: { avatarUrl: true } } },
+      }),
+      this.prisma.wardAgent.findMany({
+        take: 4,
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, fullName: true, agentId: true, state: true, lgaJurisdiction: true, ward: true, status: true, createdAt: true, mobileAccount: { select: { avatarUrl: true } } },
+      }),
+      this.prisma.agroDealer.findMany({
+        take: 4,
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, businessName: true, ownerName: true, agroDealerId: true, state: true, lga: true, status: true, createdAt: true, mobileAccount: { select: { avatarUrl: true } } },
+      }),
+      this.prisma.offTaker.findMany({
+        take: 4,
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, companyName: true, contactName: true, offTakerId: true, state: true, lga: true, status: true, createdAt: true, logoUrl: true, mobileAccount: { select: { avatarUrl: true } } },
+      }),
+      this.prisma.mobileAccount.count(),
     ]);
 
     const toMap = (groups: { status: RegistrationStatus; _count: { _all: number } }[]) => ({
@@ -54,6 +140,110 @@ export class AdminService {
       declined: groups.find(g => g.status === 'DECLINED')?._count._all || 0,
       infoRequested: groups.find(g => g.status === 'INFO_REQUESTED')?._count._all || 0,
     });
+
+    const todayByRole = {
+      farmers: todayFarmers,
+      wardAgents: todayWardAgents,
+      lgaCoordinators: todayLgaCoords,
+      suppliers: todaySuppliers,
+      distributors: todayDistributors,
+      agroDealers: todayAgroDealers,
+      offTakers: todayOffTakers,
+    };
+    const todayTotal = Object.values(todayByRole).reduce((s, n) => s + n, 0);
+
+    const live24hByRole = {
+      farmers: live24Farmers,
+      wardAgents: live24WardAgents,
+      lgaCoordinators: live24LgaCoords,
+      suppliers: live24Suppliers,
+      distributors: live24Distributors,
+      agroDealers: live24AgroDealers,
+      offTakers: live24OffTakers,
+    };
+    const live24hTotal = Object.values(live24hByRole).reduce((s, n) => s + n, 0);
+
+    const liveFeed = [
+      ...recentFarmers.map((r) => ({
+        id: r.id,
+        type: 'farmer',
+        name: r.fullName,
+        sub: r.memberId,
+        state: r.state,
+        lga: r.lga,
+        status: r.status,
+        avatarUrl: r.mobileAccount?.avatarUrl || null,
+        createdAt: r.createdAt,
+      })),
+      ...recentWardAgents.map((r) => ({
+        id: r.id,
+        type: 'ward-agent',
+        name: r.fullName,
+        sub: r.agentId,
+        state: r.state,
+        lga: r.lgaJurisdiction || r.ward,
+        status: r.status,
+        avatarUrl: r.mobileAccount?.avatarUrl || null,
+        createdAt: r.createdAt,
+      })),
+      ...recentLgaCoords.map((r) => ({
+        id: r.id,
+        type: 'lga-coordinator',
+        name: r.fullName,
+        sub: r.coordinatorId,
+        state: r.state,
+        lga: r.lgaJurisdiction,
+        status: r.status,
+        avatarUrl: r.mobileAccount?.avatarUrl || null,
+        createdAt: r.createdAt,
+      })),
+      ...recentSuppliers.map((r) => ({
+        id: r.id,
+        type: 'supplier',
+        name: r.companyName || r.repName,
+        sub: r.supplierId,
+        state: r.state,
+        lga: r.lga,
+        status: r.status,
+        avatarUrl: r.mobileAccount?.avatarUrl || null,
+        createdAt: r.createdAt,
+      })),
+      ...recentDistributors.map((r) => ({
+        id: r.id,
+        type: 'distributor',
+        name: r.companyName || r.name,
+        sub: r.distributorId,
+        state: r.state,
+        lga: r.lgaCovered,
+        status: r.status,
+        avatarUrl: r.mobileAccount?.avatarUrl || null,
+        createdAt: r.createdAt,
+      })),
+      ...recentAgroDealers.map((r) => ({
+        id: r.id,
+        type: 'agro-dealer',
+        name: r.businessName || r.ownerName,
+        sub: r.agroDealerId,
+        state: r.state,
+        lga: r.lga,
+        status: r.status,
+        avatarUrl: r.mobileAccount?.avatarUrl || null,
+        createdAt: r.createdAt,
+      })),
+      ...recentOffTakers.map((r) => ({
+        id: r.id,
+        type: 'off-taker',
+        name: r.companyName || r.contactName,
+        sub: r.offTakerId,
+        state: r.state,
+        lga: r.lga,
+        status: r.status,
+        avatarUrl: r.logoUrl || r.mobileAccount?.avatarUrl || null,
+        createdAt: r.createdAt,
+      })),
+    ]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 8);
 
     return {
       farmers: {
@@ -69,6 +259,21 @@ export class AdminService {
       offTakers: toMap(offTakers),
       pendingProducts,
       openProcurement,
+      todayRegistrations: {
+        total: todayTotal,
+        since: startOfToday.toISOString(),
+        byRole: todayByRole,
+      },
+      liveRegistrations: {
+        last24hTotal: live24hTotal,
+        byRole: live24hByRole,
+        recent: liveFeed,
+      },
+      appDownloads: {
+        total: null,
+        mobileAccounts: mobileAccountsCount,
+        tracked: false,
+      },
     };
   }
 
