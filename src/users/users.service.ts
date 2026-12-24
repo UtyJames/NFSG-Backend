@@ -17,7 +17,10 @@ export class UsersService {
     private mail: MailService,
   ) {}
 
-  async findAll() {
+  async findAll(requestingUser?: Partial<AdminUser>) {
+    if (requestingUser && requestingUser.role !== AdminRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only Lead Administrators can view team accounts');
+    }
     return this.prisma.adminUser.findMany({
       select: {
         id: true,
@@ -35,7 +38,10 @@ export class UsersService {
     });
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, requestingUser?: Partial<AdminUser>) {
+    if (requestingUser && requestingUser.role !== AdminRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only Lead Administrators can view team accounts');
+    }
     const user = await this.prisma.adminUser.findUnique({
       where: { id },
       select: {

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
 import { MailModule } from './mail/mail.module';
@@ -14,6 +15,7 @@ import { AdminModule } from './admin/admin.module';
 import { PublicModule } from './public/public.module';
 import { MobileModule } from './mobile/mobile.module';
 import { AppController } from './app.controller';
+import { RateLimitGuard } from './common/guards/rate-limit.guard';
 
 @Module({
   imports: [
@@ -33,5 +35,11 @@ import { AppController } from './app.controller';
     MobileModule,
   ],
   controllers: [AppController],
+  providers: [
+    {
+      provide: APP_GUARD,
+      useClass: RateLimitGuard,
+    },
+  ],
 })
 export class AppModule {}

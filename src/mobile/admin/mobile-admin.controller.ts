@@ -304,8 +304,9 @@ export class MobileAdminController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 15 * 1024 * 1024 } }))
   async uploadStudioAsset(@UploadedFile() file?: Express.Multer.File) {
     if (!file) throw new BadRequestException('No file uploaded');
-    if (!/^(image\/(jpeg|jpg|png|webp|gif|svg\+xml)|video\/(mp4|webm|quicktime)|application\/pdf)$/i.test(file.mimetype)) {
-      throw new BadRequestException('Only images (JPG, PNG, WebP, GIF, SVG), videos (MP4/WebM), or PDFs are allowed');
+    // Disallow SVG to prevent stored script execution on the public media origin
+    if (!/^(image\/(jpeg|jpg|png|webp|gif)|video\/(mp4|webm|quicktime)|application\/pdf)$/i.test(file.mimetype)) {
+      throw new BadRequestException('Only images (JPG, PNG, WebP, GIF), videos (MP4/WebM), or PDFs are allowed');
     }
     const { url } = await this.uploads.save(file, 'studio');
     const kind = file.mimetype.startsWith('video/')

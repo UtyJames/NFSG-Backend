@@ -145,7 +145,6 @@ export class LgaCoordinatorController {
     return this.svc.listActivityAssignments(a);
   }
 
-  @AllowPendingAccount()
   @Post('assignments') createAssignment(
     @CurrentMobileAccount() a: AuthedMobileAccount,
     @Body() body: CreateActivityAssignmentDto,
@@ -153,7 +152,6 @@ export class LgaCoordinatorController {
     return this.svc.createActivityAssignment(a, body);
   }
 
-  @AllowPendingAccount()
   @Patch('assignments/:id/review-reschedule') reviewReschedule(
     @CurrentMobileAccount() a: AuthedMobileAccount,
     @Param('id') id: string,
@@ -162,7 +160,6 @@ export class LgaCoordinatorController {
     return this.svc.reviewAssignmentReschedule(a, id, body);
   }
 
-  @AllowPendingAccount()
   @Patch('assignments/:id/cancel') cancelAssignment(
     @CurrentMobileAccount() a: AuthedMobileAccount,
     @Param('id') id: string,
@@ -171,7 +168,6 @@ export class LgaCoordinatorController {
     return this.svc.cancelActivityAssignment(a, id, body?.note);
   }
 
-  @AllowPendingAccount()
   @Post('assignments/:id/notes') addAssignmentNote(
     @CurrentMobileAccount() a: AuthedMobileAccount,
     @Param('id') id: string,
@@ -180,7 +176,6 @@ export class LgaCoordinatorController {
     return this.svc.addAssignmentNote(a, id, body.note);
   }
 
-  @AllowPendingAccount()
   @Patch('assignments/:id/review-geomapping') reviewAssignmentGeoMapping(
     @CurrentMobileAccount() a: AuthedMobileAccount,
     @Param('id') id: string,
@@ -189,7 +184,6 @@ export class LgaCoordinatorController {
     return this.svc.reviewAssignmentGeoMapping(a, id, body);
   }
 
-  @AllowPendingAccount()
   @Patch('assignments/:id/approve-close') approveAndCloseAssignment(
     @CurrentMobileAccount() a: AuthedMobileAccount,
     @Param('id') id: string,

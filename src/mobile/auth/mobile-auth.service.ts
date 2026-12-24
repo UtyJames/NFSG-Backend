@@ -50,6 +50,10 @@ const DEMO_BYPASS_EMAIL = 'demo.investor@nfsg.org.ng';
 const DEMO_BYPASS_CODE = '246810';
 
 function isDemoBypassCredential(identifier?: string | null, email?: string | null): boolean {
+  // Never permit a static OTP bypass in production unless explicitly enabled for store review
+  if (process.env.NODE_ENV === 'production' && process.env.MOBILE_DEMO_BYPASS_ENABLED !== 'true') {
+    return false;
+  }
   const idClean = (identifier || '').trim().toLowerCase();
   const emClean = (email || '').trim().toLowerCase();
   return idClean === DEMO_BYPASS_PHONE || idClean === DEMO_BYPASS_EMAIL || emClean === DEMO_BYPASS_EMAIL;

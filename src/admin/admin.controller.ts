@@ -2,14 +2,17 @@ import {
   Post,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Param,
   Patch,
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AdminRole, AdminUser } from '@prisma/client';
 import { AdminService } from './admin.service';
 import { RegistrationsFilterDto, UpdateStatusDto } from './dto/admin.dto';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
 
 @ApiTags('Admin Management')
 @ApiBearerAuth('JWT-auth')
@@ -39,12 +42,16 @@ export class AdminController {
   }
 
   @Patch('registrations/:type/:id')
-  @ApiOperation({ summary: 'Update registration details (Super Admin)' })
+  @ApiOperation({ summary: 'Update registration details (Admin)' })
   updateRegistration(
     @Param('type') type: 'farmer' | 'supplier' | 'distributor' | 'lga-coordinator' | 'ward-agent' | 'agro-dealer' | 'off-taker',
     @Param('id') id: string,
     @Body() body: Record<string, any>,
+    @CurrentUser() user: Partial<AdminUser>,
   ) {
+    if (!user || (user.role !== AdminRole.SUPER_ADMIN && user.role !== AdminRole.STAFF)) {
+      throw new ForbiddenException('Admin privileges required');
+    }
     return this.adminService.updateRegistration(type, id, body);
   }
 
@@ -102,8 +109,14 @@ export class AdminController {
   }
   
   @Post('farmers/bulk-upload')
-  @ApiOperation({ summary: 'Bulk upload farmers from Excel dataset' })
-  bulkUploadFarmers(@Body() body: { records: any[] }) {
+  @ApiOperation({ summary: 'Bulk upload farmers from Excel dataset (Super Admin)' })
+  bulkUploadFarmers(
+    @Body() body: { records: any[] },
+    @CurrentUser() user: Partial<AdminUser>,
+  ) {
+    if (!user || user.role !== AdminRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only Lead Administrators can bulk upload farmers');
+    }
     return this.adminService.bulkUploadFarmers(body.records || []);
   }
 

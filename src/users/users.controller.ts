@@ -20,15 +20,15 @@ export class UsersController {
   constructor(private usersService: UsersService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List all admin users' })
-  findAll() {
-    return this.usersService.findAll();
+  @ApiOperation({ summary: 'List all admin users (Super Admin)' })
+  findAll(@CurrentUser() user: Partial<AdminUser>) {
+    return this.usersService.findAll(user);
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get admin user by ID' })
-  findOne(@Param('id') id: string) {
-    return this.usersService.findOne(id);
+  @ApiOperation({ summary: 'Get admin user by ID (Super Admin)' })
+  findOne(@Param('id') id: string, @CurrentUser() user: Partial<AdminUser>) {
+    return this.usersService.findOne(id, user);
   }
 
   @Post()

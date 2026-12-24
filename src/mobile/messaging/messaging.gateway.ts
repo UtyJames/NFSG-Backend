@@ -15,9 +15,16 @@ import { MobileTokenService } from '../common/mobile-token.service';
 import { MessagingPermissionService } from './messaging-permission.service';
 import { MessagingService } from './messaging.service';
 
+import { buildAllowedOrigins, isAllowedOrigin } from '../../main';
+
 @WebSocketGateway({
   namespace: '/messaging',
-  cors: { origin: true, credentials: true },
+  cors: {
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+      callback(null, isAllowedOrigin(origin, buildAllowedOrigins()));
+    },
+    credentials: true,
+  },
 })
 export class MessagingGateway implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit {
   @WebSocketServer()

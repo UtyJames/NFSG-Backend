@@ -14,6 +14,7 @@
     "start:prod": "npx prisma migrate deploy && node dist/main",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\"",
     "test": "jest",
+    "test:security": "nest build && node --test test/security-and-flows.spec.mjs",
     "test:mobile-auth": "nest build && node --test test/mobile-auth.spec.mjs",
     "seed": "ts-node -r tsconfig-paths/register src/seed.ts",
     "postinstall": "prisma generate"

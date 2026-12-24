@@ -42,8 +42,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
         if (typeof res.retryAfter === 'number') retryAfter = res.retryAfter;
       }
     } else if (exception instanceof Error) {
-      message = exception.message;
       this.logger.error(`Unhandled error: ${exception.message}`, exception.stack);
+      // Never leak raw database / internal error details in production responses
+      message =
+        process.env.NODE_ENV === 'production'
+          ? 'Internal server error'
+          : exception.message;
     }
 
     response.status(status).json({

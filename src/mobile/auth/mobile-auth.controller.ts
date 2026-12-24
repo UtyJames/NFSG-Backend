@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Patch, Post, Req, UseGuards } from '@nes
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
+import { RateLimit } from '../../common/guards/rate-limit.guard';
 import {
   AllowIncompleteOnboarding,
   AllowPendingAccount,
@@ -35,12 +36,14 @@ export const clientIp = (req: Request) =>
 export class PublicEmailOtpController {
   constructor(private auth: MobileAuthService) {}
 
+  @RateLimit(10, 600, 'public-email-otp-req')
   @Post('request')
   @ApiOperation({ summary: 'Send a 6-digit Email OTP before recording a public registration' })
   requestEmailOtp(@Body() body: { email: string; role?: string }, @Req() req: Request) {
     return this.auth.requestWebEmailOtp(body.email, clientIp(req));
   }
 
+  @RateLimit(15, 600, 'public-email-otp-ver')
   @Post('verify')
   @ApiOperation({ summary: 'Verify the 6-digit Email OTP and return a short-lived emailVerificationToken' })
   verifyEmailOtp(@Body() body: { challengeId: string; code: string }, @Req() req: Request) {

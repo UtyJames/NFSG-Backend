@@ -243,11 +243,17 @@ export class MobileAttachmentDownloadController {
       clientIp(req),
     );
 
+    const safeFileName = String(file.fileName || 'attachment')
+      .replace(/[\r\n"\\]/g, '')
+      .replace(/[^a-zA-Z0-9._ -]/g, '_')
+      .slice(0, 120) || 'attachment';
+
     res.status(file.statusCode);
     res.setHeader('Content-Type', file.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Accept-Ranges', file.acceptRanges);
     res.setHeader('Cache-Control', 'private, max-age=300');
-    res.setHeader('Content-Disposition', `inline; filename="${file.fileName}"`);
+    res.setHeader('Content-Disposition', `inline; filename="${safeFileName}"`);
     if (file.contentLength != null) res.setHeader('Content-Length', String(file.contentLength));
     if (file.contentRange) res.setHeader('Content-Range', file.contentRange);
     file.stream.pipe(res);

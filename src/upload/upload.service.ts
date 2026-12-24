@@ -1,7 +1,37 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
+
+export const ALLOWED_UPLOAD_MIME_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/heic': 'heic',
+  'application/pdf': 'pdf',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/aac': 'aac',
+  'audio/ogg': 'ogg',
+  'audio/webm': 'weba',
+  'audio/wav': 'wav',
+};
+
+export function resolveSafeUploadExt(mimetype?: string): string {
+  const normalized = (mimetype || '').split(';')[0].trim().toLowerCase();
+  const ext = ALLOWED_UPLOAD_MIME_EXT[normalized];
+  if (!ext) {
+    throw new BadRequestException(
+      'Unsupported file type. Only safe images (JPG, PNG, WebP, GIF, HEIC), PDFs, audio, or MP4/WebM videos are permitted.',
+    );
+  }
+  return ext;
+}
 
 @Injectable()
 export class UploadService {
@@ -56,15 +86,16 @@ export class UploadService {
     file: Express.Multer.File,
     folder: string = 'certificates',
   ): Promise<string> {
-    const ext = file.originalname.split('.').pop();
-    const key = `${folder}/${randomUUID()}.${ext}`;
+    const safeExt = resolveSafeUploadExt(file?.mimetype);
+    const safeFolder = folder.replace(/[^a-zA-Z0-9/_-]/g, '').replace(/\.\./g, '').replace(/^\/+|\/+$/g, '') || 'uploads';
+    const key = `${safeFolder}/${randomUUID()}.${safeExt}`;
 
     await this.client().send(
       new PutObjectCommand({
         Bucket: this.bucket,
         Key: key,
         Body: file.buffer,
-        ContentType: file.mimetype,
+        ContentType: file.mimetype.split(';')[0].trim().toLowerCase(),
         ContentLength: file.size,
       }),
     );
