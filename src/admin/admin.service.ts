@@ -263,7 +263,16 @@ export class AdminService {
             { phoneNumber: { contains: filter.search } },
           ];
         }
-        return this.prisma.farmer.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+        return this.prisma.farmer.findMany({
+          where,
+          skip,
+          take,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            mobileAccount: { select: { avatarUrl: true, status: true } },
+            _count: { select: { farms: true, visitBookings: true } },
+          },
+        });
       }
       case 'supplier': {
         const supplierAnd: Record<string, unknown>[] = [];
@@ -294,7 +303,16 @@ export class AdminService {
           });
         }
         if (supplierAnd.length) where.AND = supplierAnd;
-        return this.prisma.supplier.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+        return this.prisma.supplier.findMany({
+          where,
+          skip,
+          take,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            mobileAccount: { select: { avatarUrl: true, status: true } },
+            _count: { select: { products: true } },
+          },
+        });
       }
       case 'distributor': {
         if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
@@ -307,7 +325,15 @@ export class AdminService {
             { phoneNumber: { contains: filter.search } },
           ];
         }
-        return this.prisma.distributor.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+        return this.prisma.distributor.findMany({
+          where,
+          skip,
+          take,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            mobileAccount: { select: { avatarUrl: true, status: true } },
+          },
+        });
       }
       case 'lga-coordinator': {
         if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
@@ -320,7 +346,16 @@ export class AdminService {
             { nin: { contains: filter.search } },
           ];
         }
-        return this.prisma.lgaCoordinator.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+        return this.prisma.lgaCoordinator.findMany({
+          where,
+          skip,
+          take,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            mobileAccount: { select: { avatarUrl: true, status: true } },
+            _count: { select: { visitAssignments: true } },
+          },
+        });
       }
       case 'ward-agent': {
         if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
@@ -333,7 +368,16 @@ export class AdminService {
             { nin: { contains: filter.search } },
           ];
         }
-        return this.prisma.wardAgent.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+        return this.prisma.wardAgent.findMany({
+          where,
+          skip,
+          take,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            mobileAccount: { select: { avatarUrl: true, status: true } },
+            _count: { select: { mappedFarms: true, visitBookings: true, assignedFarmers: true } },
+          },
+        });
       }
       case 'agro-dealer': {
         if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
@@ -346,7 +390,15 @@ export class AdminService {
             { phoneNumber: { contains: filter.search } },
           ];
         }
-        return this.prisma.agroDealer.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } });
+        return this.prisma.agroDealer.findMany({
+          where,
+          skip,
+          take,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            mobileAccount: { select: { avatarUrl: true, status: true } },
+          },
+        });
       }
       case 'off-taker': {
         if (filter.state) where.state = { equals: filter.state, mode: 'insensitive' };
@@ -376,7 +428,7 @@ export class AdminService {
               orderBy: { createdAt: 'asc' },
             },
             mobileAccount: {
-              select: { id: true, status: true, onboardingCompletedAt: true, lastLoginAt: true },
+              select: { id: true, avatarUrl: true, status: true, onboardingCompletedAt: true, lastLoginAt: true },
             },
             _count: {
               select: {
@@ -396,29 +448,262 @@ export class AdminService {
   // ------- Single Registration Detail --------------------------------------
 
   async getRegistration(type: RegistrationType, id: string) {
-    let record: unknown = null;
+    let record: any = null;
+    const accountSelect = {
+      id: true,
+      avatarUrl: true,
+      status: true,
+      emailVerifiedAt: true,
+      onboardingCompletedAt: true,
+      phoneNumber: true,
+      email: true,
+      ninStatus: true,
+      bvnStatus: true,
+      bvnLast4: true,
+      lastLoginAt: true,
+    } as const;
 
     switch (type) {
-      case 'farmer':
-        record = await this.prisma.farmer.findUnique({ where: { id } });
+      case 'farmer': {
+        const farmer = await this.prisma.farmer.findUnique({
+          where: { id },
+          include: {
+            mobileAccount: { select: accountSelect },
+            farms: {
+              orderBy: [{ isPrimary: 'desc' }, { updatedAt: 'desc' }],
+              include: {
+                mappedByAgent: {
+                  select: { id: true, agentId: true, fullName: true, ward: true, lgaJurisdiction: true, state: true },
+                },
+                measurements: { orderBy: { createdAt: 'desc' }, take: 5 },
+                visits: { orderBy: { visitedAt: 'desc' }, take: 10 },
+              },
+            },
+            agentAssignment: {
+              include: {
+                wardAgent: {
+                  select: {
+                    id: true,
+                    agentId: true,
+                    fullName: true,
+                    phoneNumber: true,
+                    email: true,
+                    ward: true,
+                    lgaJurisdiction: true,
+                    state: true,
+                    status: true,
+                    mobileAccount: { select: { avatarUrl: true } },
+                  },
+                },
+              },
+            },
+            visitBookings: {
+              orderBy: { scheduledDate: 'desc' },
+              take: 30,
+              include: {
+                wardAgent: {
+                  select: { id: true, agentId: true, fullName: true, phoneNumber: true, ward: true },
+                },
+                farm: { select: { id: true, name: true, commodity: true, status: true } },
+              },
+            },
+          },
+        });
+        if (farmer) {
+          const fieldVisits = await this.prisma.fieldVisit.findMany({
+            where: { farmerId: id },
+            orderBy: { visitedAt: 'desc' },
+            take: 25,
+            include: {
+              farm: { select: { id: true, name: true, commodity: true } },
+              measurement: { select: { id: true, areaSqm: true, perimeterM: true, source: true } },
+            },
+          });
+          record = { ...farmer, fieldVisits };
+        }
         break;
+      }
       case 'supplier':
         record = await this.prisma.supplier.findUnique({
           where: { id },
-          include: { products: { orderBy: { createdAt: 'desc' } } },
+          include: {
+            mobileAccount: { select: accountSelect },
+            products: { orderBy: { createdAt: 'desc' } },
+          },
         });
         break;
       case 'distributor':
-        record = await this.prisma.distributor.findUnique({ where: { id } });
+        record = await this.prisma.distributor.findUnique({
+          where: { id },
+          include: { mobileAccount: { select: accountSelect } },
+        });
         break;
-      case 'lga-coordinator':
-        record = await this.prisma.lgaCoordinator.findUnique({ where: { id } });
+      case 'lga-coordinator': {
+        const coord = await this.prisma.lgaCoordinator.findUnique({
+          where: { id },
+          include: {
+            mobileAccount: { select: accountSelect },
+            visitAssignments: {
+              orderBy: { scheduledDate: 'desc' },
+              take: 40,
+              include: {
+                wardAgent: { select: { id: true, agentId: true, fullName: true, ward: true, phoneNumber: true } },
+                farmer: { select: { id: true, memberId: true, fullName: true, ward: true } },
+                farm: { select: { id: true, name: true, commodity: true, status: true } },
+              },
+            },
+          },
+        });
+        if (coord) {
+          const stateMatch = { equals: coord.state, mode: 'insensitive' as const };
+          const lgaMatch = { equals: coord.lgaJurisdiction, mode: 'insensitive' as const };
+          const [
+            totalFarmers,
+            approvedFarmers,
+            wardAgents,
+            lgaFarms,
+            lgaActivities,
+          ] = await Promise.all([
+            this.prisma.farmer.count({ where: { state: stateMatch, lga: lgaMatch } }),
+            this.prisma.farmer.count({ where: { state: stateMatch, lga: lgaMatch, status: 'APPROVED' } }),
+            this.prisma.wardAgent.findMany({
+              where: { state: stateMatch, lgaJurisdiction: lgaMatch },
+              orderBy: { createdAt: 'desc' },
+              take: 60,
+              include: {
+                mobileAccount: { select: { avatarUrl: true, status: true } },
+                _count: { select: { mappedFarms: true, visitBookings: true, assignedFarmers: true } },
+              },
+            }),
+            this.prisma.farm.findMany({
+              where: {
+                OR: [
+                  { state: stateMatch, lga: lgaMatch },
+                  { farmer: { state: stateMatch, lga: lgaMatch } },
+                ],
+              },
+              orderBy: { updatedAt: 'desc' },
+              take: 50,
+              include: {
+                farmer: { select: { id: true, memberId: true, fullName: true, ward: true } },
+                mappedByAgent: { select: { id: true, agentId: true, fullName: true } },
+                measurements: { orderBy: { createdAt: 'desc' }, take: 2 },
+              },
+            }),
+            this.prisma.visitBooking.findMany({
+              where: {
+                OR: [
+                  { lgaCoordinatorId: id },
+                  { wardAgent: { state: stateMatch, lgaJurisdiction: lgaMatch } },
+                ],
+              },
+              orderBy: { scheduledDate: 'desc' },
+              take: 40,
+              include: {
+                wardAgent: { select: { id: true, agentId: true, fullName: true, ward: true } },
+                farmer: { select: { id: true, memberId: true, fullName: true, ward: true } },
+                farm: { select: { id: true, name: true, commodity: true, status: true } },
+              },
+            }),
+          ]);
+
+          const verifiedFarms = lgaFarms.filter((f) => f.status === 'VERIFIED').length;
+          const completedActivities = lgaActivities.filter((a) => a.status === 'COMPLETED').length;
+          record = {
+            ...coord,
+            lgaStats: {
+              totalFarmers,
+              approvedFarmers,
+              wardAgentsCount: wardAgents.length,
+              approvedWardAgents: wardAgents.filter((w) => w.status === 'APPROVED').length,
+              totalFarms: lgaFarms.length,
+              verifiedFarms,
+              totalActivities: lgaActivities.length,
+              completedActivities,
+            },
+            wardAgents,
+            lgaActivities,
+            lgaMappedFarms: lgaFarms,
+          };
+        }
         break;
-      case 'ward-agent':
-        record = await this.prisma.wardAgent.findUnique({ where: { id } });
+      }
+      case 'ward-agent': {
+        const agent = await this.prisma.wardAgent.findUnique({
+          where: { id },
+          include: {
+            mobileAccount: { select: accountSelect },
+            mappedFarms: {
+              orderBy: { updatedAt: 'desc' },
+              take: 50,
+              include: {
+                farmer: { select: { id: true, memberId: true, fullName: true, ward: true } },
+                measurements: { orderBy: { createdAt: 'desc' }, take: 3 },
+              },
+            },
+            visitBookings: {
+              orderBy: { scheduledDate: 'desc' },
+              take: 40,
+              include: {
+                farmer: { select: { id: true, memberId: true, fullName: true, ward: true, phoneNumber: true } },
+                farm: { select: { id: true, name: true, commodity: true, status: true } },
+                lgaCoordinator: { select: { id: true, coordinatorId: true, fullName: true } },
+              },
+            },
+            assignedFarmers: {
+              orderBy: { assignedAt: 'desc' },
+              take: 40,
+              include: {
+                farmer: {
+                  select: { id: true, memberId: true, fullName: true, phoneNumber: true, ward: true, commodity: true, status: true },
+                },
+              },
+            },
+          },
+        });
+        if (agent) {
+          const [fieldVisits, agentMeasurements] = await Promise.all([
+            this.prisma.fieldVisit.findMany({
+              where: { wardAgentId: id },
+              orderBy: { visitedAt: 'desc' },
+              take: 30,
+              include: {
+                farm: { select: { id: true, name: true, commodity: true, status: true } },
+                measurement: { select: { id: true, areaSqm: true, perimeterM: true } },
+              },
+            }),
+            this.prisma.farmMeasurement.findMany({
+              where: { wardAgentId: id },
+              orderBy: { createdAt: 'desc' },
+              take: 40,
+              include: {
+                farm: {
+                  include: {
+                    farmer: { select: { id: true, memberId: true, fullName: true, ward: true } },
+                    measurements: { orderBy: { createdAt: 'desc' }, take: 2 },
+                  },
+                },
+              },
+            }),
+          ]);
+          const farmMap = new Map<string, any>();
+          for (const f of agent.mappedFarms) farmMap.set(f.id, f);
+          for (const m of agentMeasurements) {
+            if (m.farm && !farmMap.has(m.farm.id)) farmMap.set(m.farm.id, m.farm);
+          }
+          record = {
+            ...agent,
+            mappedFarms: Array.from(farmMap.values()),
+            fieldVisits,
+          };
+        }
         break;
+      }
       case 'agro-dealer':
-        record = await this.prisma.agroDealer.findUnique({ where: { id } });
+        record = await this.prisma.agroDealer.findUnique({
+          where: { id },
+          include: { mobileAccount: { select: accountSelect } },
+        });
         break;
       case 'off-taker':
         record = await this.prisma.offTaker.findUnique({
@@ -430,16 +715,7 @@ export class AdminService {
               include: { warehouse: { select: { id: true, name: true, lga: true, state: true } } },
               orderBy: { createdAt: 'desc' },
             },
-            mobileAccount: {
-              select: {
-                id: true,
-                status: true,
-                onboardingCompletedAt: true,
-                phoneNumber: true,
-                email: true,
-                lastLoginAt: true,
-              },
-            },
+            mobileAccount: { select: accountSelect },
           },
         });
         break;
@@ -1050,53 +1326,212 @@ export class AdminService {
   }
   // ------- Chart Data -------------------------------------------------------
 
+  private normalizeStateName(raw?: string | null): string | null {
+    const clean = (raw || '').trim().replace(/\s+state$/i, '').trim();
+    if (!clean || clean.toLowerCase() === 'n/a' || clean.toLowerCase() === 'unknown') return null;
+    const low = clean.toLowerCase();
+    if (low === 'fct' || low.includes('federal capital') || low === 'abuja' || low === 'fct abuja' || low === 'fct - abuja') {
+      return 'FCT';
+    }
+    if (low === 'nassarawa' || low === 'nasarawa') return 'Nasarawa';
+    if (low === 'akwa-ibom' || low === 'akwa ibom') return 'Akwa Ibom';
+    if (low === 'cross-river' || low === 'cross river') return 'Cross River';
+    return clean
+      .split(/\s+/)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+      .join(' ');
+  }
+
   async getChartData() {
-    // State breakdowns for switchable bar chart
+    const sixMonthsAgo = new Date();
+    sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
+    sixMonthsAgo.setDate(1);
+    sixMonthsAgo.setHours(0, 0, 0, 0);
+
     const [
       farmersByState,
+      suppliersByState,
       distributorsByState,
       lgaCoordinatorsByState,
       wardAgentsByState,
       agroDealersByState,
       offTakersByState,
+      farmerStatuses,
+      supplierStatuses,
+      distributorStatuses,
+      lgaStatuses,
+      wardStatuses,
+      agroDealerStatuses,
+      offTakerStatuses,
+      farmerMonthlyRaw,
+      nonFarmerMonthlyRaw,
+      totalFarms,
+      verifiedFarms,
+      verifiedHaAgg,
+      totalActivities,
+      completedActivities,
     ] = await Promise.all([
-      this.prisma.farmer.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
-      this.prisma.distributor.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
-      this.prisma.lgaCoordinator.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
-      this.prisma.wardAgent.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
-      this.prisma.agroDealer.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
-      this.prisma.offTaker.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
+      this.prisma.farmer.groupBy({ by: ['state'], _count: { _all: true } }),
+      this.prisma.supplier.groupBy({ by: ['state'], _count: { _all: true } }),
+      this.prisma.distributor.groupBy({ by: ['state'], _count: { _all: true } }),
+      this.prisma.lgaCoordinator.groupBy({ by: ['state'], _count: { _all: true } }),
+      this.prisma.wardAgent.groupBy({ by: ['state'], _count: { _all: true } }),
+      this.prisma.agroDealer.groupBy({ by: ['state'], _count: { _all: true } }),
+      this.prisma.offTaker.groupBy({ by: ['state'], _count: { _all: true } }),
+      this.prisma.farmer.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.supplier.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.distributor.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.lgaCoordinator.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.wardAgent.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.agroDealer.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.offTaker.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.$queryRaw<{ month: string; count: bigint }[]>`
+        SELECT to_char(date_trunc('month', "createdAt"), 'YYYY-MM') AS month, COUNT(*)::bigint AS count
+        FROM farmers
+        WHERE "createdAt" >= ${sixMonthsAgo}
+        GROUP BY 1 ORDER BY 1 ASC
+      `,
+      this.prisma.$queryRaw<{ month: string; count: bigint }[]>`
+        SELECT month, SUM(cnt)::bigint AS count FROM (
+          SELECT to_char(date_trunc('month', "createdAt"), 'YYYY-MM') AS month, COUNT(*)::bigint AS cnt FROM suppliers WHERE "createdAt" >= ${sixMonthsAgo} GROUP BY 1
+          UNION ALL
+          SELECT to_char(date_trunc('month', "createdAt"), 'YYYY-MM') AS month, COUNT(*)::bigint AS cnt FROM distributors WHERE "createdAt" >= ${sixMonthsAgo} GROUP BY 1
+          UNION ALL
+          SELECT to_char(date_trunc('month', "createdAt"), 'YYYY-MM') AS month, COUNT(*)::bigint AS cnt FROM lga_coordinators WHERE "createdAt" >= ${sixMonthsAgo} GROUP BY 1
+          UNION ALL
+          SELECT to_char(date_trunc('month', "createdAt"), 'YYYY-MM') AS month, COUNT(*)::bigint AS cnt FROM ward_agents WHERE "createdAt" >= ${sixMonthsAgo} GROUP BY 1
+          UNION ALL
+          SELECT to_char(date_trunc('month', "createdAt"), 'YYYY-MM') AS month, COUNT(*)::bigint AS cnt FROM agro_dealers WHERE "createdAt" >= ${sixMonthsAgo} GROUP BY 1
+          UNION ALL
+          SELECT to_char(date_trunc('month', "createdAt"), 'YYYY-MM') AS month, COUNT(*)::bigint AS cnt FROM off_takers WHERE "createdAt" >= ${sixMonthsAgo} GROUP BY 1
+        ) t GROUP BY month ORDER BY month ASC
+      `,
+      this.prisma.farm.count(),
+      this.prisma.farm.count({ where: { status: 'VERIFIED' } }),
+      this.prisma.farm.aggregate({ where: { status: 'VERIFIED' }, _sum: { verifiedAreaHa: true } }),
+      this.prisma.visitBooking.count(),
+      this.prisma.visitBooking.count({ where: { status: 'COMPLETED' } }),
     ]);
 
-    // Registration type totals for ratio donut chart
-    const [farmers, suppliers, distributors, lgaCoordinators, wardAgents, agroDealers, offTakers] = await Promise.all([
-      this.prisma.farmer.count(),
-      this.prisma.supplier.count(),
-      this.prisma.distributor.count(),
-      this.prisma.lgaCoordinator.count(),
-      this.prisma.wardAgent.count(),
-      this.prisma.agroDealer.count(),
-      this.prisma.offTaker.count(),
-    ]);
+    type StateAgg = {
+      state: string;
+      total: number;
+      farmers: number;
+      suppliers: number;
+      distributors: number;
+      lgaCoordinators: number;
+      wardAgents: number;
+      agroDealers: number;
+      offTakers: number;
+    };
+
+    const stateMap = new Map<string, StateAgg>();
+    const addRoleStates = (
+      rows: { state: string | null; _count: { _all: number } }[],
+      key: Exclude<keyof StateAgg, 'state' | 'total'>,
+    ) => {
+      for (const r of rows) {
+        const st = this.normalizeStateName(r.state);
+        if (!st) continue;
+        const entry = stateMap.get(st) || {
+          state: st,
+          total: 0,
+          farmers: 0,
+          suppliers: 0,
+          distributors: 0,
+          lgaCoordinators: 0,
+          wardAgents: 0,
+          agroDealers: 0,
+          offTakers: 0,
+        };
+        entry[key] += r._count._all;
+        entry.total += r._count._all;
+        stateMap.set(st, entry);
+      }
+    };
+
+    addRoleStates(farmersByState, 'farmers');
+    addRoleStates(suppliersByState, 'suppliers');
+    addRoleStates(distributorsByState, 'distributors');
+    addRoleStates(lgaCoordinatorsByState, 'lgaCoordinators');
+    addRoleStates(wardAgentsByState, 'wardAgents');
+    addRoleStates(agroDealersByState, 'agroDealers');
+    addRoleStates(offTakersByState, 'offTakers');
+
+    const allStates = Array.from(stateMap.values()).sort((a, b) => b.total - a.total);
+    const topByRole = (key: Exclude<keyof StateAgg, 'state' | 'total'>) =>
+      allStates
+        .filter((s) => s[key] > 0)
+        .sort((a, b) => b[key] - a[key])
+        .slice(0, 12)
+        .map((s) => ({ state: s.state, count: s[key] }));
+
+    const sumStatus = (groups: { status: RegistrationStatus; _count: { _all: number } }[]) => ({
+      total: groups.reduce((s, g) => s + g._count._all, 0),
+      approved: groups.find((g) => g.status === 'APPROVED')?._count._all || 0,
+      pending: groups.find((g) => g.status === 'PENDING')?._count._all || 0,
+      declined: groups.find((g) => g.status === 'DECLINED')?._count._all || 0,
+      infoRequested: groups.find((g) => g.status === 'INFO_REQUESTED')?._count._all || 0,
+    });
+
+    const roleStatusPairs = [
+      { key: 'farmer', role: 'Farmers', ...sumStatus(farmerStatuses) },
+      { key: 'supplier', role: 'Suppliers', ...sumStatus(supplierStatuses) },
+      { key: 'distributor', role: 'Distributors', ...sumStatus(distributorStatuses) },
+      { key: 'lga-coordinator', role: 'LGA Coord.', ...sumStatus(lgaStatuses) },
+      { key: 'ward-agent', role: 'Ward Agents', ...sumStatus(wardStatuses) },
+      { key: 'agro-dealer', role: 'Agro-Dealers', ...sumStatus(agroDealerStatuses) },
+      { key: 'off-taker', role: 'Off-Takers', ...sumStatus(offTakerStatuses) },
+    ];
+
+    // Build contiguous 6-month series
+    const farmerMonthMap = new Map(farmerMonthlyRaw.map((r) => [r.month, Number(r.count)]));
+    const otherMonthMap = new Map(nonFarmerMonthlyRaw.map((r) => [r.month, Number(r.count)]));
+    const monthlyTrend: { month: string; label: string; farmers: number; fieldAndPartners: number; total: number }[] = [];
+    for (let i = 0; i < 6; i++) {
+      const dt = new Date(sixMonthsAgo.getFullYear(), sixMonthsAgo.getMonth() + i, 1);
+      const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      const fCount = farmerMonthMap.get(ym) || 0;
+      const oCount = otherMonthMap.get(ym) || 0;
+      monthlyTrend.push({
+        month: ym,
+        label: dt.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' }),
+        farmers: fCount,
+        fieldAndPartners: oCount,
+        total: fCount + oCount,
+      });
+    }
 
     return {
+      allStates,
       stateBreakdown: {
-        farmers: farmersByState.map(r => ({ state: r.state, count: r._count._all })),
-        distributors: distributorsByState.map(r => ({ state: r.state, count: r._count._all })),
-        lgaCoordinators: lgaCoordinatorsByState.map(r => ({ state: r.state, count: r._count._all })),
-        wardAgents: wardAgentsByState.map(r => ({ state: r.state, count: r._count._all })),
-        agroDealers: agroDealersByState.map(r => ({ state: r.state, count: r._count._all })),
-        offTakers: offTakersByState.map(r => ({ state: r.state, count: r._count._all })),
+        all: allStates.slice(0, 12).map((s) => ({ state: s.state, count: s.total })),
+        farmers: topByRole('farmers'),
+        suppliers: topByRole('suppliers'),
+        distributors: topByRole('distributors'),
+        lgaCoordinators: topByRole('lgaCoordinators'),
+        wardAgents: topByRole('wardAgents'),
+        agroDealers: topByRole('agroDealers'),
+        offTakers: topByRole('offTakers'),
       },
       typeRatio: [
-        { name: 'Farmers', value: farmers, color: '#10b981' },
-        { name: 'Suppliers', value: suppliers, color: '#3b82f6' },
-        { name: 'Distributors', value: distributors, color: '#f59e0b' },
-        { name: 'LGA Coordinators', value: lgaCoordinators, color: '#8b5cf6' },
-        { name: 'Ward Agents', value: wardAgents, color: '#0284c7' },
-        { name: 'Agro-Dealers', value: agroDealers, color: '#0d9488' },
-        { name: 'Off-Takers', value: offTakers, color: '#e11d48' },
+        { name: 'Farmers', typeParam: 'farmer', value: roleStatusPairs[0].total, color: '#10b981' },
+        { name: 'Suppliers', typeParam: 'supplier', value: roleStatusPairs[1].total, color: '#3b82f6' },
+        { name: 'Distributors', typeParam: 'distributor', value: roleStatusPairs[2].total, color: '#f59e0b' },
+        { name: 'LGA Coordinators', typeParam: 'lga-coordinator', value: roleStatusPairs[3].total, color: '#8b5cf6' },
+        { name: 'Ward Agents', typeParam: 'ward-agent', value: roleStatusPairs[4].total, color: '#0284c7' },
+        { name: 'Agro-Dealers', typeParam: 'agro-dealer', value: roleStatusPairs[5].total, color: '#0d9488' },
+        { name: 'Off-Takers', typeParam: 'off-taker', value: roleStatusPairs[6].total, color: '#e11d48' },
       ],
+      statusByRole: roleStatusPairs,
+      monthlyTrend,
+      fieldSummary: {
+        totalFarms,
+        verifiedFarms,
+        verifiedHectares: Number((verifiedHaAgg._sum.verifiedAreaHa ?? 0).toFixed(2)),
+        totalActivities,
+        completedActivities,
+      },
     };
   }
 
