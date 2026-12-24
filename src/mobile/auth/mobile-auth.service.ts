@@ -743,13 +743,28 @@ export class MobileAuthService {
     const state = dto.state.trim();
     const lga = dto.lga.trim();
 
-    // Email is the primary OTP channel for all roles; Phone OTP is only used when explicitly enabled.
-    const isFarmer = dto.role === 'FARMER';
-    const usePhoneOtp = isFarmer && dto.otpChannel === 'PHONE' && this.phoneOtpAvailable();
-    const identifierType: 'PHONE' | 'EMAIL' = usePhoneOtp ? 'PHONE' : 'EMAIL';
-    const identifier = usePhoneOtp ? phone.e164 : email;
-    const smsDelivery = usePhoneOtp;
-    const emailSource: 'SMS' | 'USER_PROVIDED' = smsDelivery ? 'SMS' : 'USER_PROVIDED';
+    // Always verify email via Email OTP during profile creation so no user/role
+    // record is created until email ownership is proven with the 6-digit code.
+    const identifierType: 'PHONE' | 'EMAIL' = 'EMAIL';
+    const identifier = email;
+    const smsDelivery = false;
+    const emailSource: 'SMS' | 'USER_PROVIDED' = 'USER_PROVIDED';
+
+    // Reject duplicate registration before sending an OTP if a verified mobile
+    // account already owns this email address.
+    const existingVerifiedAccount = await this.prisma.mobileAccount.findFirst({
+      where: {
+        email: { equals: email, mode: 'insensitive' },
+        deletedAt: null,
+        emailVerifiedAt: { not: null },
+      },
+      select: { id: true },
+    });
+    if (existingVerifiedAccount) {
+      throw new ConflictException(
+        'An NFSG account with this email already exists. Please sign in instead.',
+      );
+    }
 
     this.otpRequestLimiter.check(`ip:${ip}`);
     this.otpRequestLimiter.check(`id:${identifier}`);
@@ -948,7 +963,7 @@ export class MobileAuthService {
     }
 
     const smsVerified = ch.emailSource === 'SMS';
-    const verifiedEmail = this.isValidEmail(ch.email) || '';
+    const verifiedEmail = !smsVerified ? this.isValidEmail(ch.email) || '' : '';
     const recordEmail = this.isValidEmail(this.recordEmail(m));
     const targetFarmerExistingEmail = this.isValidEmail(targetFarmer?.email);
     const farmerMissingEmail =
@@ -1817,6 +1832,22 @@ export class MobileAuthService {
     if (!clean) {
       throw new BadRequestException('A valid avatar URL is required');
     }
+
+    // Keep business company logo in sync when business roles upload via the unified avatar endpoint
+    if (account.role === 'SUPPLIER' && account.supplierId) {
+      await this.prisma.supplier
+        .update({ where: { id: account.supplierId }, data: { logoUrl: clean } })
+        .catch(() => {});
+    } else if (account.role === 'AGRO_DEALER' && account.agroDealerId) {
+      await this.prisma.agroDealer
+        .update({ where: { id: account.agroDealerId }, data: { logoUrl: clean } })
+        .catch(() => {});
+    } else if (account.role === 'OFF_TAKER' && account.offTakerId) {
+      await this.prisma.offTaker
+        .update({ where: { id: account.offTakerId }, data: { logoUrl: clean } })
+        .catch(() => {});
+    }
+
     const refreshed = await this.prisma.mobileAccount.update({
       where: { id: account.id },
       data: { avatarUrl: clean },

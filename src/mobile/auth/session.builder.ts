@@ -64,7 +64,12 @@ export async function buildSession(prisma: PrismaClient | Prisma.TransactionClie
       intendedRole: account.intendedRole,
       role: account.role,
       status: account.status,
-      avatarUrl: account.avatarUrl,
+      avatarUrl:
+        account.avatarUrl ||
+        account.supplier?.logoUrl ||
+        account.agroDealer?.logoUrl ||
+        account.offTaker?.logoUrl ||
+        null,
       hasPin: !!account.pinHash,
       pinUpdatedAt: account.pinUpdatedAt,
       biometricEnabled: account.biometricEnabled,
