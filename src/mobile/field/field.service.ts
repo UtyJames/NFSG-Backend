@@ -879,10 +879,34 @@ export class LgaCoordinatorService {
     }
     const s = this.scope(account);
     const where = this.where(account);
-    const [totalFarmers, wards, agents, area, pending, verified, visits, trend] = await Promise.all([
+    const cleanLga = s.lga.trim();
+    const strippedLga = cleanLga.replace(/\s+lga$/i, '').trim();
+    const lgaVariants = [...new Set([cleanLga, strippedLga, `${strippedLga} LGA`].filter(Boolean))];
+    const wardAgentLgaWhere: Prisma.WardAgentWhereInput = {
+      state: ieq(s.state),
+      OR: lgaVariants.map((v) => ({ lgaJurisdiction: ieq(v) })),
+    };
+
+    const [totalFarmers, wards, agents, recentApproved, area, pending, verified, visits, trend] = await Promise.all([
       this.prisma.farmer.count({ where }),
       this.prisma.farmer.groupBy({ by: ['ward'], where, _count: { _all: true } }),
-      this.prisma.wardAgent.count({ where: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga), status: 'APPROVED' } }),
+      this.prisma.wardAgent.count({ where: { ...wardAgentLgaWhere, status: 'APPROVED' } }),
+      this.prisma.wardAgent.findMany({
+        where: { ...wardAgentLgaWhere, status: 'APPROVED' },
+        orderBy: { updatedAt: 'desc' },
+        take: 3,
+        select: {
+          id: true,
+          agentId: true,
+          fullName: true,
+          phoneNumber: true,
+          ward: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+          mobileAccount: { select: { avatarUrl: true } },
+        },
+      }),
       this.prisma.farm.aggregate({ where: { farmer: where }, _sum: { verifiedAreaHa: true, measuredAreaHa: true, declaredAreaHa: true } }),
       this.prisma.farm.count({ where: { farmer: where, status: { in: ['SUBMITTED', 'UNDER_REVIEW'] } } }),
       this.prisma.farm.count({ where: { farmer: where, status: 'VERIFIED' } }),
@@ -910,6 +934,10 @@ export class LgaCoordinatorService {
         completedVerifications: verified,
         fieldVisits: visits,
       },
+      recentApprovedAgents: recentApproved.map(({ mobileAccount, ...a }) => ({
+        ...a,
+        avatarUrl: mobileAccount?.avatarUrl ?? null,
+      })),
       registrationTrend: trend.map((t) => ({ month: t.month, count: Number(t.count) })),
       topWards,
     };
@@ -968,29 +996,134 @@ export class LgaCoordinatorService {
   async agents(account: AuthedMobileAccount) {
     if (!account.lgaCoordinator || !account.lgaCoordinator.lgaJurisdiction) return [];
     const s = this.scope(account);
+    const cleanLga = s.lga.trim();
+    const strippedLga = cleanLga.replace(/\s+lga$/i, '').trim();
+    const lgaVariants = [...new Set([cleanLga, strippedLga, `${strippedLga} LGA`].filter(Boolean))];
+
     const agents = await this.prisma.wardAgent.findMany({
-      where: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga) },
+      where: {
+        state: ieq(s.state),
+        OR: lgaVariants.map((v) => ({ lgaJurisdiction: ieq(v) })),
+      },
       select: {
         id: true,
         agentId: true,
         fullName: true,
+        phoneNumber: true,
+        email: true,
         ward: true,
         status: true,
         createdAt: true,
+        updatedAt: true,
         mobileAccount: { select: { avatarUrl: true } },
       },
-      orderBy: { fullName: 'asc' },
+      orderBy: [{ status: 'asc' }, { fullName: 'asc' }],
     });
-    const visitCounts = await this.prisma.fieldVisit.groupBy({
-      by: ['wardAgentId'],
-      where: { wardAgentId: { in: agents.map((a) => a.id) } },
-      _count: { _all: true },
-    });
+    const agentIds = agents.map((a) => a.id);
+    const [visitCounts, activityCounts] = agentIds.length
+      ? await Promise.all([
+          this.prisma.fieldVisit.groupBy({
+            by: ['wardAgentId'],
+            where: { wardAgentId: { in: agentIds } },
+            _count: { _all: true },
+          }),
+          this.prisma.visitBooking.groupBy({
+            by: ['wardAgentId'],
+            where: { wardAgentId: { in: agentIds } },
+            _count: { _all: true },
+          }),
+        ])
+      : [[], []];
     return agents.map(({ mobileAccount, ...a }) => ({
       ...a,
       avatarUrl: mobileAccount?.avatarUrl ?? null,
       visits: visitCounts.find((v) => v.wardAgentId === a.id)?._count._all ?? 0,
+      activitiesCount: activityCounts.find((c) => c.wardAgentId === a.id)?._count._all ?? 0,
     }));
+  }
+
+  async agentDetail(account: AuthedMobileAccount, wardAgentId: string) {
+    if (!account.lgaCoordinator || !account.lgaCoordinator.lgaJurisdiction) {
+      throw new NotFoundException('LGA Coordinator assignment not found');
+    }
+    const s = this.scope(account);
+    const cleanLga = s.lga.trim();
+    const strippedLga = cleanLga.replace(/\s+lga$/i, '').trim();
+    const lgaVariants = [...new Set([cleanLga, strippedLga, `${strippedLga} LGA`].filter(Boolean))];
+
+    const agent = await this.prisma.wardAgent.findFirst({
+      where: {
+        id: wardAgentId,
+        state: ieq(s.state),
+        OR: lgaVariants.map((v) => ({ lgaJurisdiction: ieq(v) })),
+      },
+      include: {
+        mobileAccount: { select: { id: true, avatarUrl: true, status: true, createdAt: true } },
+      },
+    });
+    if (!agent) {
+      throw new NotFoundException('Ward Agent not found in your LGA jurisdiction');
+    }
+
+    const [activities, recentVisits, assignedFarmersCount, totalVisits] = await Promise.all([
+      this.prisma.visitBooking.findMany({
+        where: { wardAgentId: agent.id },
+        orderBy: [{ createdAt: 'desc' }],
+        take: 60,
+        include: activityBookingInclude,
+      }),
+      this.prisma.fieldVisit.findMany({
+        where: { wardAgentId: agent.id },
+        orderBy: [{ visitedAt: 'desc' }],
+        take: 15,
+        include: {
+          farm: {
+            select: {
+              id: true,
+              name: true,
+              commodity: true,
+              farmer: { select: { id: true, fullName: true, memberId: true, ward: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.farmerAgentAssignment.count({ where: { wardAgentId: agent.id } }),
+      this.prisma.fieldVisit.count({ where: { wardAgentId: agent.id } }),
+    ]);
+
+    const formattedActivities = activities.map(formatActivityBooking);
+    const activeActivities = formattedActivities.filter((a) => a.status === 'ACCEPTED').length;
+    const completedActivities = formattedActivities.filter((a) => a.status === 'COMPLETED').length;
+
+    return {
+      agent: {
+        id: agent.id,
+        agentId: agent.agentId,
+        fullName: agent.fullName,
+        phoneNumber: agent.phoneNumber,
+        email: agent.email,
+        state: agent.state,
+        lga: agent.lgaJurisdiction,
+        ward: agent.ward,
+        status: agent.status,
+        recommendedBy: agent.recommendedBy,
+        appointmentSlipRef: agent.appointmentSlipRef,
+        hasNin: !!agent.nin,
+        hasVin: !!agent.vin,
+        createdAt: agent.createdAt,
+        updatedAt: agent.updatedAt,
+        avatarUrl: agent.mobileAccount?.avatarUrl ?? null,
+      },
+      stats: {
+        totalVisits,
+        assignedFarmers: assignedFarmersCount,
+        totalActivities: formattedActivities.length,
+        activeActivities,
+        completedActivities,
+      },
+      activities: formattedActivities,
+      recentVisits,
+    };
   }
 
   /**

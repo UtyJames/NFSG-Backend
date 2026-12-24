@@ -114,6 +114,9 @@ export class LgaCoordinatorController {
   @Get('agents') agents(@CurrentMobileAccount() a: AuthedMobileAccount) {
     return this.svc.agents(a);
   }
+  @Get('agents/:id') agentDetail(@CurrentMobileAccount() a: AuthedMobileAccount, @Param('id') id: string) {
+    return this.svc.agentDetail(a, id);
+  }
   @Post('farmers/:id/assign-agent') assignAgent(
     @CurrentMobileAccount() a: AuthedMobileAccount,
     @Param('id') farmerId: string,

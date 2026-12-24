@@ -655,12 +655,14 @@ export class AdminService {
     }
 
     // Sync linked MobileAccount status immediately and notify in-app
+    let approvedAccountAvatarUrl: string | null = null;
     if (linkedAccountWhere && (dto.status === 'APPROVED' || dto.status === 'DECLINED' || dto.status === 'INFO_REQUESTED')) {
       try {
         const linkedAccount = await this.prisma.mobileAccount.findFirst({
           where: linkedAccountWhere,
-          select: { id: true, status: true },
+          select: { id: true, status: true, avatarUrl: true },
         });
+        approvedAccountAvatarUrl = linkedAccount?.avatarUrl ?? null;
         if (linkedAccount && linkedAccount.status !== 'DELETED' && linkedAccount.status !== 'SUSPENDED') {
           const nextMobileStatus = dto.status === 'APPROVED' ? 'ACTIVE' : 'PENDING_APPROVAL';
           await this.prisma.mobileAccount.update({
@@ -689,6 +691,54 @@ export class AdminService {
         }
       } catch {
         // Non-blocking: registration status is already updated
+      }
+    }
+
+    // Notify LGA Coordinators in the same State + LGA when a new Ward Agent is approved
+    if (type === 'ward-agent' && dto.status === 'APPROVED' && updated?.state && updated?.lgaJurisdiction) {
+      try {
+        const cleanLga = String(updated.lgaJurisdiction).trim();
+        const strippedLga = cleanLga.replace(/\s+lga$/i, '').trim();
+        const lgaVariants = [...new Set([cleanLga, strippedLga, `${strippedLga} LGA`].filter(Boolean))];
+        const coordinators = await this.prisma.lgaCoordinator.findMany({
+          where: {
+            state: { equals: String(updated.state).trim(), mode: 'insensitive' },
+            OR: lgaVariants.map((v) => ({
+              lgaJurisdiction: { equals: v, mode: 'insensitive' },
+            })),
+            mobileAccount: { isNot: null },
+          },
+          include: {
+            mobileAccount: { select: { id: true, status: true } },
+          },
+        });
+
+        for (const coord of coordinators) {
+          if (!coord.mobileAccount?.id || coord.mobileAccount.status === 'DELETED') continue;
+          await this.prisma.mobileNotification.create({
+            data: {
+              accountId: coord.mobileAccount.id,
+              type: 'WARD_AGENT_APPROVED',
+              title: 'New Ward Agent Joined Your LGA!',
+              body: `${updated.fullName}${updated.ward ? ` (${updated.ward} Ward)` : ''} has been approved and added to your LGA team. Say hello or assign their first farm activity!`,
+              data: {
+                type: 'WARD_AGENT_APPROVED',
+                wardAgentId: updated.id,
+                agentId: updated.agentId,
+                fullName: updated.fullName,
+                ward: updated.ward || '',
+                lga: updated.lgaJurisdiction,
+                state: updated.state,
+                phoneNumber: updated.phoneNumber || '',
+                email: updated.email || '',
+                avatarUrl: approvedAccountAvatarUrl,
+                joinedAt: updated.createdAt ? new Date(updated.createdAt).toISOString() : new Date().toISOString(),
+              },
+            },
+          });
+        }
+      } catch {
+        // Non-blocking: ward agent approval already succeeded
       }
     }
 
