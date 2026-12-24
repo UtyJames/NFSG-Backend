@@ -5,11 +5,14 @@ import { AllowPendingAccount, AuthedMobileAccount, CurrentMobileAccount, MobileA
 import {
   AgentUpdateBookingDto,
   AppendVisitPhotosDto,
+  ApproveCloseActivityDto,
   AssignWardAgentDto,
+  CoordinatorActivityNoteDto,
   CreateActivityAssignmentDto,
   CreateVisitBookingDto,
   FieldVisitDto,
   PageQueryDto,
+  ReviewGeoMappingDto,
   ReviewRescheduleDto,
 } from '../dto/mobile.dto';
 import { LgaCoordinatorService, WardAgentService } from './field.service';
@@ -162,5 +165,32 @@ export class LgaCoordinatorController {
     @Body() body: { note?: string },
   ) {
     return this.svc.cancelActivityAssignment(a, id, body?.note);
+  }
+
+  @AllowPendingAccount()
+  @Post('assignments/:id/notes') addAssignmentNote(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') id: string,
+    @Body() body: CoordinatorActivityNoteDto,
+  ) {
+    return this.svc.addAssignmentNote(a, id, body.note);
+  }
+
+  @AllowPendingAccount()
+  @Patch('assignments/:id/review-geomapping') reviewAssignmentGeoMapping(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') id: string,
+    @Body() body: ReviewGeoMappingDto,
+  ) {
+    return this.svc.reviewAssignmentGeoMapping(a, id, body);
+  }
+
+  @AllowPendingAccount()
+  @Patch('assignments/:id/approve-close') approveAndCloseAssignment(
+    @CurrentMobileAccount() a: AuthedMobileAccount,
+    @Param('id') id: string,
+    @Body() body: ApproveCloseActivityDto,
+  ) {
+    return this.svc.approveAndCloseAssignment(a, id, body?.note);
   }
 }

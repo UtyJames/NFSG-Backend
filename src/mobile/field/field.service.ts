@@ -11,6 +11,7 @@ import {
   CreateVisitBookingDto,
   FieldVisitDto,
   PageQueryDto,
+  ReviewGeoMappingDto,
   ReviewRescheduleDto,
 } from '../dto/mobile.dto';
 import { MessagingPermissionService } from '../messaging/messaging-permission.service';
@@ -68,6 +69,16 @@ export interface ActivityObjective {
   text: string;
   completed: boolean;
   completedAt: string | null;
+  kind?: 'GENERAL' | 'GEOMAPPING';
+  note?: string | null;
+  photos?: string[];
+  measurementId?: string | null;
+  farmId?: string | null;
+  reviewStatus?: 'PENDING' | 'APPROVED' | 'REJECTED' | null;
+  reviewNote?: string | null;
+  reviewedByName?: string | null;
+  reviewedByAvatarUrl?: string | null;
+  reviewedAt?: string | null;
 }
 
 export interface ActivityTimelineEvent {
@@ -77,7 +88,41 @@ export interface ActivityTimelineEvent {
   detail: string | null;
   actorName: string;
   actorRole: string;
+  actorAvatarUrl?: string | null;
+  photos?: string[];
   createdAt: string;
+}
+
+export interface ActivityGeoMapping {
+  farmId: string;
+  farmName: string;
+  commodity: string;
+  address: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  farmStatus: string;
+  measurementId: string;
+  method: string;
+  polygon: number[][];
+  areaSqm: number;
+  areaHa: number;
+  perimeterM: number;
+  pointCount: number;
+  avgAccuracyM: number | null;
+  photos: string[];
+  reviewStatus: string;
+  reviewNote: string | null;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+function isGeoMappingText(text: string): boolean {
+  return /(coord|geo[\s-]?map|boundar|polygon|gps|map\s+farm)/i.test(text || '');
+}
+
+function isGeoMappingObjective(obj: ActivityObjective): boolean {
+  return obj.kind === 'GEOMAPPING' || isGeoMappingText(obj.text);
 }
 
 function buildObjectives(items?: string[]): ActivityObjective[] {
@@ -87,6 +132,11 @@ function buildObjectives(items?: string[]): ActivityObjective[] {
     text,
     completed: false,
     completedAt: null,
+    kind: isGeoMappingText(text) ? 'GEOMAPPING' : 'GENERAL',
+    note: null,
+    photos: [],
+    reviewStatus: null,
+    reviewNote: null,
   }));
 }
 
@@ -96,6 +146,7 @@ function buildTimelineEvent(
   actorName: string,
   actorRole: string,
   detail?: string | null,
+  extra?: { actorAvatarUrl?: string | null; photos?: string[] },
 ): ActivityTimelineEvent {
   return {
     id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -104,6 +155,8 @@ function buildTimelineEvent(
     detail: detail?.trim() || null,
     actorName,
     actorRole,
+    ...(extra?.actorAvatarUrl ? { actorAvatarUrl: extra.actorAvatarUrl } : {}),
+    ...(extra?.photos?.length ? { photos: extra.photos } : {}),
     createdAt: new Date().toISOString(),
   };
 }
@@ -111,6 +164,22 @@ function buildTimelineEvent(
 function readJsonArray<T>(raw: unknown): T[] {
   return Array.isArray(raw) ? (raw as T[]) : [];
 }
+
+const measurementSelectForActivity = {
+  id: true,
+  method: true,
+  polygon: true,
+  areaSqm: true,
+  perimeterM: true,
+  pointCount: true,
+  avgAccuracyM: true,
+  photos: true,
+  reviewStatus: true,
+  reviewNote: true,
+  reviewedByName: true,
+  reviewedAt: true,
+  createdAt: true,
+} satisfies Prisma.FarmMeasurementSelect;
 
 const activityBookingInclude = {
   wardAgent: {
@@ -146,22 +215,127 @@ const activityBookingInclude = {
       commodity: true,
       phoneNumber: true,
       mobileAccount: { select: { id: true, avatarUrl: true } },
+      farms: {
+        orderBy: [{ updatedAt: 'desc' }],
+        take: 3,
+        select: {
+          id: true,
+          name: true,
+          commodity: true,
+          address: true,
+          latitude: true,
+          longitude: true,
+          status: true,
+          measurements: {
+            where: { source: 'AGENT' },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: measurementSelectForActivity,
+          },
+        },
+      },
     },
   },
   farm: {
-    select: { id: true, name: true, commodity: true, latitude: true, longitude: true, status: true },
+    select: {
+      id: true,
+      name: true,
+      commodity: true,
+      address: true,
+      latitude: true,
+      longitude: true,
+      status: true,
+      measurements: {
+        where: { source: 'AGENT' },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+        select: measurementSelectForActivity,
+      },
+    },
   },
 } satisfies Prisma.VisitBookingInclude;
 
 function formatActivityBooking(
   row: Prisma.VisitBookingGetPayload<{ include: typeof activityBookingInclude }>,
 ) {
-  const { farmer, wardAgent, lgaCoordinator, ...rest } = row;
+  const { farmer, wardAgent, lgaCoordinator, farm, ...rest } = row;
+  const objectives = readJsonArray<ActivityObjective>(rest.objectives).map((o) => ({
+    ...o,
+    kind: o.kind || (isGeoMappingText(o.text) ? 'GEOMAPPING' : 'GENERAL'),
+    photos: Array.isArray(o.photos) ? o.photos : [],
+  }));
+  const timelineEvents = readJsonArray<ActivityTimelineEvent>(rest.timelineEvents);
+
+  // Derive submittedForReview from timeline events (no schema enum migration needed)
+  let submittedForReview = false;
+  if (rest.status === 'ACCEPTED') {
+    for (const evt of timelineEvents) {
+      if (evt.type === 'SUBMITTED_FOR_REVIEW') submittedForReview = true;
+      if (evt.type === 'GEOMAPPING_REJECTED' || evt.type === 'RESCHEDULE_REQUESTED') {
+        submittedForReview = false;
+      }
+    }
+  }
+
+  // Resolve recorded geo-mapping from linked farm or farmer's latest mapped farm
+  const candidateFarm =
+    (farm && farm.measurements.length > 0 ? farm : null) ||
+    farmer.farms.find((f) => f.measurements.length > 0) ||
+    null;
+  const latestMeas = candidateFarm?.measurements?.[0] ?? null;
+  const geoMapping: ActivityGeoMapping | null =
+    candidateFarm && latestMeas
+      ? {
+          farmId: candidateFarm.id,
+          farmName: candidateFarm.name,
+          commodity: candidateFarm.commodity,
+          address: candidateFarm.address ?? null,
+          latitude: candidateFarm.latitude ?? null,
+          longitude: candidateFarm.longitude ?? null,
+          farmStatus: candidateFarm.status,
+          measurementId: latestMeas.id,
+          method: latestMeas.method,
+          polygon: Array.isArray(latestMeas.polygon) ? (latestMeas.polygon as number[][]) : [],
+          areaSqm: latestMeas.areaSqm,
+          areaHa: +sqmToHa(latestMeas.areaSqm).toFixed(4),
+          perimeterM: latestMeas.perimeterM,
+          pointCount: latestMeas.pointCount,
+          avgAccuracyM: latestMeas.avgAccuracyM ?? null,
+          photos: readJsonArray<string>(latestMeas.photos),
+          reviewStatus: latestMeas.reviewStatus,
+          reviewNote: latestMeas.reviewNote ?? null,
+          reviewedByName: latestMeas.reviewedByName ?? null,
+          reviewedAt: latestMeas.reviewedAt ? latestMeas.reviewedAt.toISOString() : null,
+          createdAt: latestMeas.createdAt.toISOString(),
+        }
+      : null;
+
   return {
     ...rest,
-    objectives: readJsonArray<ActivityObjective>(rest.objectives),
+    objectives,
     photos: readJsonArray<string>(rest.photos),
-    timelineEvents: readJsonArray<ActivityTimelineEvent>(rest.timelineEvents),
+    timelineEvents,
+    submittedForReview,
+    geoMapping,
+    farm: farm
+      ? {
+          id: farm.id,
+          name: farm.name,
+          commodity: farm.commodity,
+          latitude: farm.latitude,
+          longitude: farm.longitude,
+          status: farm.status,
+        }
+      : candidateFarm
+        ? {
+            id: candidateFarm.id,
+            name: candidateFarm.name,
+            commodity: candidateFarm.commodity,
+            latitude: candidateFarm.latitude,
+            longitude: candidateFarm.longitude,
+            status: candidateFarm.status,
+          }
+        : null,
     wardAgent: {
       id: wardAgent.id,
       agentId: wardAgent.agentId,
@@ -592,28 +766,87 @@ export class WardAgentService {
       };
     } else if (dto.action === 'TOGGLE_OBJECTIVE') {
       if (existing.status !== 'ACCEPTED' && existing.status !== 'COMPLETED') {
-        throw new BadRequestException('Accept the activity before updating objectives.');
+        throw new BadRequestException('Accept the activity before updating tasks.');
       }
       if (!dto.objectiveId) throw new BadRequestException('objectiveId is required');
-      let targetText = '';
+      const targetObj = currentObjectives.find((o) => o.id === dto.objectiveId);
+      if (!targetObj) throw new NotFoundException('Task not found in this activity');
+      const nextVal = dto.completed ?? !targetObj.completed;
+      if (isGeoMappingObjective(targetObj) && nextVal) {
+        throw new BadRequestException(
+          'Geo-mapping & coordinates can only be marked done by submitting the farm geo-mapping.',
+        );
+      }
+      const taskNote = (dto.objectiveNote ?? dto.agentNote ?? '').trim() || null;
+      const incomingPhotos = (dto.photos || []).filter(
+        (p) => typeof p === 'string' && p.trim().length > 0,
+      );
+      const mergedActivityPhotos = incomingPhotos.length
+        ? Array.from(new Set([...currentPhotos, ...incomingPhotos])).slice(0, 15)
+        : currentPhotos;
+
       const updatedObjs = currentObjectives.map((o) => {
         if (o.id !== dto.objectiveId) return o;
-        targetText = o.text;
-        const nextVal = dto.completed ?? !o.completed;
-        return { ...o, completed: nextVal, completedAt: nextVal ? new Date().toISOString() : null };
+        const mergedObjPhotos = Array.from(new Set([...(o.photos || []), ...incomingPhotos])).slice(0, 8);
+        return {
+          ...o,
+          completed: nextVal,
+          completedAt: nextVal ? new Date().toISOString() : null,
+          note: nextVal ? taskNote ?? o.note ?? null : o.note ?? null,
+          photos: nextVal ? mergedObjPhotos : o.photos || [],
+          reviewStatus: nextVal ? 'PENDING' : o.reviewStatus ?? null,
+        };
       });
+      const detailParts = [
+        targetObj.text,
+        taskNote ? `Note: ${taskNote}` : null,
+        incomingPhotos.length ? `${incomingPhotos.length} photo(s) attached` : null,
+      ].filter(Boolean);
       data = {
         objectives: updatedObjs as unknown as Prisma.InputJsonValue,
+        photos: mergedActivityPhotos as unknown as Prisma.InputJsonValue,
         timelineEvents: [
           ...currentEvents,
           buildTimelineEvent(
             'OBJECTIVE_UPDATED',
-            dto.completed === false ? 'Objective Unchecked' : 'Objective Completed',
+            nextVal ? `Task Done: ${targetObj.text}` : `Task Reopened: ${targetObj.text}`,
             agentName,
             'WARD_AGENT',
-            targetText || dto.objectiveId,
+            detailParts.slice(1).join(' • ') || targetObj.text,
+            { actorAvatarUrl: account.avatarUrl, photos: incomingPhotos },
           ),
         ] as unknown as Prisma.InputJsonValue,
+      };
+    } else if (dto.action === 'SUBMIT_FOR_REVIEW') {
+      if (existing.status !== 'ACCEPTED') {
+        throw new BadRequestException('Only active accepted activities can be submitted for approval.');
+      }
+      const unfinished = currentObjectives.filter(
+        (o) => !o.completed || o.reviewStatus === 'REJECTED',
+      );
+      if (unfinished.length > 0) {
+        throw new BadRequestException(
+          `Complete all tasks before submitting (${unfinished.length} remaining).`,
+        );
+      }
+      data = {
+        agentNote: dto.agentNote?.trim() || existing.agentNote,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'SUBMITTED_FOR_REVIEW',
+            'Activity Submitted for LGA Approval',
+            agentName,
+            'WARD_AGENT',
+            dto.agentNote?.trim() ||
+              `All ${currentObjectives.length} task(s) completed and submitted for LGA Coordinator review.`,
+            { actorAvatarUrl: account.avatarUrl },
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      };
+      coordNotif = {
+        title: `Ready for Review: ${existing.activityName}`,
+        body: `${agentName} completed all tasks for ${existing.farmer.fullName} and submitted "${existing.activityName}" for your approval.`,
       };
     } else if (dto.action === 'ADD_PHOTOS') {
       if (existing.status !== 'ACCEPTED' && existing.status !== 'COMPLETED') {
@@ -827,6 +1060,72 @@ export class WardAgentService {
         } catch {
           // Non-blocking: farm measurement is already saved for admin & LGA queue
         }
+      }
+    }
+
+    // Auto-complete geo-mapping / coordinates task on active VisitBooking(s) for this agent & farmer
+    if (account.wardAgentId) {
+      try {
+        const preferredBookingId = typeof body?.bookingId === 'string' && body.bookingId.trim() ? body.bookingId.trim() : null;
+        const matchingBookings = await this.prisma.visitBooking.findMany({
+          where: {
+            ...(preferredBookingId ? { id: preferredBookingId } : {}),
+            wardAgentId: account.wardAgentId,
+            farmerId: farm.farmer.id,
+            status: 'ACCEPTED',
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 3,
+        });
+        const areaHa = +sqmToHa(measurement.areaSqm).toFixed(4);
+        const agentName = account.wardAgent?.fullName || account.fullName || 'Ward Agent';
+        const nowIso = new Date().toISOString();
+
+        for (const booking of matchingBookings) {
+          const objs = readJsonArray<ActivityObjective>(booking.objectives);
+          const evts = readJsonArray<ActivityTimelineEvent>(booking.timelineEvents);
+          const existingPhotos = readJsonArray<string>(booking.photos);
+          let updatedGeoObj = false;
+          const nextObjs = objs.map((o) => {
+            if (!isGeoMappingObjective(o)) return o;
+            updatedGeoObj = true;
+            return {
+              ...o,
+              kind: 'GEOMAPPING' as const,
+              completed: true,
+              completedAt: nowIso,
+              measurementId: measurement.id,
+              farmId: farm.id,
+              reviewStatus: 'PENDING' as const,
+              reviewNote: null,
+              note: `Mapped ${farm.name} — ${areaHa} ha (${measurement.pointCount} boundary points)`,
+              photos: Array.from(new Set([...(o.photos || []), ...photos])).slice(0, 8),
+            };
+          });
+          if (updatedGeoObj || !booking.farmId || preferredBookingId === booking.id) {
+            await this.prisma.visitBooking.update({
+              where: { id: booking.id },
+              data: {
+                farmId: farm.id,
+                objectives: nextObjs as unknown as Prisma.InputJsonValue,
+                photos: Array.from(new Set([...existingPhotos, ...photos])).slice(0, 15) as unknown as Prisma.InputJsonValue,
+                timelineEvents: [
+                  ...evts,
+                  buildTimelineEvent(
+                    'GEOMAPPING_SUBMITTED',
+                    `Farm Geo-Mapping Recorded (${areaHa} ha)`,
+                    agentName,
+                    'WARD_AGENT',
+                    `Recorded ${measurement.pointCount} boundary points for ${farm.name} (${farm.commodity}). Ready for LGA Coordinator review.`,
+                    { actorAvatarUrl: account.avatarUrl, photos },
+                  ),
+                ] as unknown as Prisma.InputJsonValue,
+              },
+            });
+          }
+        }
+      } catch {
+        // Non-blocking: farm measurement is already saved
       }
     }
 
@@ -1663,6 +1962,281 @@ export class LgaCoordinatorService {
       });
       this.messaging.emitNotificationToAccount(existing.wardAgent.mobileAccount.id, notif);
     }
+    return formatActivityBooking(updated);
+  }
+
+  /** LGA Coordinator drops a note on the activity (tagged with coordinator avatar & name). */
+  async addAssignmentNote(account: AuthedMobileAccount, bookingId: string, rawNote: string) {
+    const s = this.scope(account);
+    const coord = account.lgaCoordinator!;
+    const note = rawNote.trim();
+    if (!note) throw new BadRequestException('Enter a note first');
+
+    const existing = await this.prisma.visitBooking.findFirst({
+      where: {
+        id: bookingId,
+        OR: [
+          { lgaCoordinatorId: coord.id },
+          { wardAgent: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga) } },
+        ],
+      },
+      include: activityBookingInclude,
+    });
+    if (!existing) throw new NotFoundException('Activity assignment not found');
+
+    const currentEvents = readJsonArray<ActivityTimelineEvent>(existing.timelineEvents);
+    const updated = await this.prisma.visitBooking.update({
+      where: { id: existing.id },
+      data: {
+        coordinatorNote: note,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'COORDINATOR_NOTE',
+            'Coordinator Note',
+            coord.fullName,
+            'LGA_COORDINATOR',
+            note,
+            { actorAvatarUrl: account.avatarUrl },
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      },
+      include: activityBookingInclude,
+    });
+
+    if (existing.wardAgent.mobileAccount?.id) {
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: existing.wardAgent.mobileAccount.id,
+          type: 'ACTIVITY_UPDATE',
+          title: `Note on ${existing.activityName}`,
+          body: `${coord.fullName}: "${note}"`,
+          data: { bookingId: updated.id, status: updated.status },
+        },
+      });
+      this.messaging.emitNotificationToAccount(existing.wardAgent.mobileAccount.id, notif);
+      void this.push.notifyAccount(existing.wardAgent.mobileAccount.id, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        data: { type: 'ACTIVITY_UPDATE', bookingId: updated.id },
+      });
+    }
+
+    return formatActivityBooking(updated);
+  }
+
+  /** LGA Coordinator specifically reviews (approves or rejects with recommendation) the farm geo-mapping. */
+  async reviewAssignmentGeoMapping(
+    account: AuthedMobileAccount,
+    bookingId: string,
+    dto: ReviewGeoMappingDto,
+  ) {
+    const s = this.scope(account);
+    const coord = account.lgaCoordinator!;
+    const note = dto.note?.trim() || '';
+    if (dto.decision === 'REJECTED' && !note) {
+      throw new BadRequestException('Add a recommendation note explaining what needs to be re-mapped.');
+    }
+
+    const existing = await this.prisma.visitBooking.findFirst({
+      where: {
+        id: bookingId,
+        OR: [
+          { lgaCoordinatorId: coord.id },
+          { wardAgent: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga) } },
+        ],
+      },
+      include: activityBookingInclude,
+    });
+    if (!existing) throw new NotFoundException('Activity assignment not found');
+
+    const formattedExisting = formatActivityBooking(existing);
+    const geo = formattedExisting.geoMapping;
+    if (!geo) {
+      throw new BadRequestException('No recorded farm geo-mapping found for this activity yet.');
+    }
+
+    // Apply farm/measurement review using existing LGA farm review logic
+    await this.reviewFarm(account, geo.farmId, {
+      decision: dto.decision === 'APPROVED' ? 'VERIFIED' : 'REJECTED',
+      measurementId: dto.measurementId || geo.measurementId,
+      note: note || undefined,
+    });
+
+    const nowIso = new Date().toISOString();
+    const currentObjectives = readJsonArray<ActivityObjective>(existing.objectives);
+    const currentEvents = readJsonArray<ActivityTimelineEvent>(existing.timelineEvents);
+
+    const nextObjectives = currentObjectives.map((o) => {
+      if (!isGeoMappingObjective(o)) return o;
+      return {
+        ...o,
+        kind: 'GEOMAPPING' as const,
+        completed: dto.decision === 'APPROVED',
+        completedAt: dto.decision === 'APPROVED' ? o.completedAt || nowIso : null,
+        reviewStatus: dto.decision,
+        reviewNote: note || null,
+        reviewedByName: coord.fullName,
+        reviewedByAvatarUrl: account.avatarUrl ?? null,
+        reviewedAt: nowIso,
+      };
+    });
+
+    const updated = await this.prisma.visitBooking.update({
+      where: { id: existing.id },
+      data: {
+        coordinatorNote: note || existing.coordinatorNote,
+        objectives: nextObjectives as unknown as Prisma.InputJsonValue,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            dto.decision === 'APPROVED' ? 'GEOMAPPING_APPROVED' : 'GEOMAPPING_REJECTED',
+            dto.decision === 'APPROVED'
+              ? `Geo-Mapping Approved (${geo.farmName})`
+              : `Geo-Mapping Needs Revision (${geo.farmName})`,
+            coord.fullName,
+            'LGA_COORDINATOR',
+            note ||
+              (dto.decision === 'APPROVED'
+                ? `Farm boundary verified (${geo.areaHa} ha).`
+                : 'Geo-mapping rejected by LGA Coordinator.'),
+            { actorAvatarUrl: account.avatarUrl },
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      },
+      include: activityBookingInclude,
+    });
+
+    if (existing.wardAgent.mobileAccount?.id) {
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: existing.wardAgent.mobileAccount.id,
+          type: 'ACTIVITY_UPDATE',
+          title:
+            dto.decision === 'APPROVED'
+              ? `Geo-Mapping Approved: ${existing.activityName}`
+              : `Geo-Mapping Rejected: ${existing.activityName}`,
+          body:
+            dto.decision === 'APPROVED'
+              ? `${coord.fullName} approved your geo-mapping for ${geo.farmName}.`
+              : `${coord.fullName} rejected the geo-mapping for ${geo.farmName}. Recommendation: "${note}"`,
+          data: { bookingId: updated.id, status: updated.status },
+        },
+      });
+      this.messaging.emitNotificationToAccount(existing.wardAgent.mobileAccount.id, notif);
+      void this.push.notifyAccount(existing.wardAgent.mobileAccount.id, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        highPriority: true,
+        data: { type: 'ACTIVITY_UPDATE', bookingId: updated.id },
+      });
+    }
+
+    return formatActivityBooking(updated);
+  }
+
+  /** LGA Coordinator approves every action (including farm geo-mapping if pending) and closes the activity. */
+  async approveAndCloseAssignment(account: AuthedMobileAccount, bookingId: string, rawNote?: string) {
+    const s = this.scope(account);
+    const coord = account.lgaCoordinator!;
+    const note = rawNote?.trim() || '';
+
+    const existing = await this.prisma.visitBooking.findFirst({
+      where: {
+        id: bookingId,
+        OR: [
+          { lgaCoordinatorId: coord.id },
+          { wardAgent: { state: ieq(s.state), lgaJurisdiction: ieq(s.lga) } },
+        ],
+      },
+      include: activityBookingInclude,
+    });
+    if (!existing) throw new NotFoundException('Activity assignment not found');
+
+    const formattedExisting = formatActivityBooking(existing);
+    const geo = formattedExisting.geoMapping;
+    if (geo && geo.farmStatus !== 'VERIFIED' && geo.reviewStatus !== 'REJECTED') {
+      try {
+        await this.reviewFarm(account, geo.farmId, {
+          decision: 'VERIFIED',
+          measurementId: geo.measurementId,
+          note: note || `Approved and closed via activity "${existing.activityName}"`,
+        });
+      } catch {
+        // Continue closing activity even if farm was already verified
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const currentObjectives = readJsonArray<ActivityObjective>(existing.objectives);
+    const currentEvents = readJsonArray<ActivityTimelineEvent>(existing.timelineEvents);
+
+    const closedObjectives = currentObjectives.map((o) => ({
+      ...o,
+      completed: true,
+      completedAt: o.completedAt || nowIso,
+      reviewStatus: 'APPROVED' as const,
+      reviewedByName: coord.fullName,
+      reviewedByAvatarUrl: account.avatarUrl ?? null,
+      reviewedAt: nowIso,
+    }));
+
+    const updated = await this.prisma.visitBooking.update({
+      where: { id: existing.id },
+      data: {
+        status: 'COMPLETED',
+        coordinatorNote: note || existing.coordinatorNote,
+        objectives: closedObjectives as unknown as Prisma.InputJsonValue,
+        timelineEvents: [
+          ...currentEvents,
+          buildTimelineEvent(
+            'ACTIVITY_APPROVED_CLOSED',
+            'Activity Approved & Closed',
+            coord.fullName,
+            'LGA_COORDINATOR',
+            note || 'All tasks and farm records approved by the LGA Coordinator.',
+            { actorAvatarUrl: account.avatarUrl },
+          ),
+        ] as unknown as Prisma.InputJsonValue,
+      },
+      include: activityBookingInclude,
+    });
+
+    if (existing.wardAgent.mobileAccount?.id) {
+      const notif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: existing.wardAgent.mobileAccount.id,
+          type: 'ACTIVITY_UPDATE',
+          title: `Activity Approved: ${existing.activityName}`,
+          body: `${coord.fullName} approved every action and closed "${existing.activityName}" for ${existing.farmer.fullName}.`,
+          data: { bookingId: updated.id, status: 'COMPLETED' },
+        },
+      });
+      this.messaging.emitNotificationToAccount(existing.wardAgent.mobileAccount.id, notif);
+      void this.push.notifyAccount(existing.wardAgent.mobileAccount.id, {
+        title: notif.title,
+        body: notif.body,
+        channelId: 'nfsg_messages',
+        highPriority: true,
+        data: { type: 'ACTIVITY_UPDATE', bookingId: updated.id },
+      });
+    }
+
+    if (existing.farmer.mobileAccount?.id) {
+      const fNotif = await this.prisma.mobileNotification.create({
+        data: {
+          accountId: existing.farmer.mobileAccount.id,
+          type: 'VISIT_BOOKING',
+          title: `Farm Activity Completed: ${existing.activityName}`,
+          body: `Your farm activity "${existing.activityName}" has been reviewed and approved by ${coord.fullName}.`,
+          data: { bookingId: updated.id, status: 'COMPLETED' },
+        },
+      });
+      this.messaging.emitNotificationToAccount(existing.farmer.mobileAccount.id, fNotif);
+    }
+
     return formatActivityBooking(updated);
   }
 }

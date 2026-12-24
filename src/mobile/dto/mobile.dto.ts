@@ -297,15 +297,52 @@ export class CreateVisitBookingDto {
 }
 
 export class AgentUpdateBookingDto {
-  @IsIn(['ACCEPT', 'ACCEPT_COUNTER', 'RESCHEDULE', 'DECLINE', 'CANCEL', 'COMPLETE', 'TOGGLE_OBJECTIVE', 'ADD_PHOTOS'])
-  action: 'ACCEPT' | 'ACCEPT_COUNTER' | 'RESCHEDULE' | 'DECLINE' | 'CANCEL' | 'COMPLETE' | 'TOGGLE_OBJECTIVE' | 'ADD_PHOTOS';
+  @IsIn([
+    'ACCEPT',
+    'ACCEPT_COUNTER',
+    'RESCHEDULE',
+    'DECLINE',
+    'CANCEL',
+    'COMPLETE',
+    'SUBMIT_FOR_REVIEW',
+    'TOGGLE_OBJECTIVE',
+    'ADD_PHOTOS',
+  ])
+  action:
+    | 'ACCEPT'
+    | 'ACCEPT_COUNTER'
+    | 'RESCHEDULE'
+    | 'DECLINE'
+    | 'CANCEL'
+    | 'COMPLETE'
+    | 'SUBMIT_FOR_REVIEW'
+    | 'TOGGLE_OBJECTIVE'
+    | 'ADD_PHOTOS';
   @IsOptional() @IsString() scheduledDate?: string;
   @IsOptional() @IsString() @MaxLength(60) timeSlot?: string;
   @IsOptional() @IsString() @MaxLength(1000) agentNote?: string;
   @IsOptional() @IsString() visitId?: string;
   @IsOptional() @IsString() objectiveId?: string;
   @IsOptional() @IsBoolean() completed?: boolean;
+  @IsOptional() @IsString() @MaxLength(1000) objectiveNote?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(10) @IsString({ each: true }) photos?: string[];
+}
+
+export class CoordinatorActivityNoteDto {
+  @IsString()
+  @Length(1, 1000)
+  note: string;
+}
+
+export class ReviewGeoMappingDto {
+  @IsIn(['APPROVED', 'REJECTED'])
+  decision: 'APPROVED' | 'REJECTED';
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+  @IsOptional() @IsString() measurementId?: string;
+}
+
+export class ApproveCloseActivityDto {
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
 }
 
 export class CreateActivityAssignmentDto {
