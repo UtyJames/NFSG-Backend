@@ -938,6 +938,7 @@ model AgroDealer {
   description       String?
   logoUrl           String?
   productCategories String[]           @default([])
+  catalogItems      Json?              // { id, name, category, unit, priceNgn, stockQty, inStock, description?, updatedAt }[]
   supportingDocs    Json?              // { type: string; url: string; label?: string }[]
 
   isDraft           Boolean            @default(false)

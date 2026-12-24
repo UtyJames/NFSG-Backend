@@ -21,8 +21,22 @@ export class AdminService {
   // ------- Dashboard Metrics -----------------------------------------------
 
   async getDashboardStats() {
-    const [farmers, suppliers, distributors, lgaCoordinators, wardAgents, agroDealers, offTakers, pendingProducts, openProcurement] = await Promise.all([
+    const [
+      farmers,
+      awaitingDistributionFarmers,
+      uploadedFarmers,
+      suppliers,
+      distributors,
+      lgaCoordinators,
+      wardAgents,
+      agroDealers,
+      offTakers,
+      pendingProducts,
+      openProcurement,
+    ] = await Promise.all([
       this.prisma.farmer.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.farmer.count({ where: { category: 'AWAITING_DISTRIBUTION' } }),
+      this.prisma.farmer.count({ where: { category: 'UPLOADED' } }),
       this.prisma.supplier.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.distributor.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.lgaCoordinator.groupBy({ by: ['status'], _count: { _all: true } }),
@@ -42,7 +56,11 @@ export class AdminService {
     });
 
     return {
-      farmers: toMap(farmers),
+      farmers: {
+        ...toMap(farmers),
+        awaitingDistribution: awaitingDistributionFarmers,
+        uploaded: uploadedFarmers,
+      },
       suppliers: toMap(suppliers),
       distributors: toMap(distributors),
       lgaCoordinators: toMap(lgaCoordinators),
@@ -65,10 +83,25 @@ export class AdminService {
       ? [filter.type]
       : ['farmer', 'supplier', 'distributor', 'lga-coordinator', 'ward-agent', 'agro-dealer', 'off-taker'];
 
-    // Run count and paginated data fetches in parallel
+    if (types.length === 1) {
+      const [total, rows] = await Promise.all([
+        this.countType(types[0], filter),
+        this.queryType(types[0], filter, skip, limit),
+      ]);
+      return {
+        data: rows.map((r) => ({ ...r, _type: types[0] })),
+        page,
+        limit,
+        total,
+      };
+    }
+
+    // For multi-table "All types" view, fetch the top (skip + limit) rows per table
+    // (capped for performance) so merge-sorting and slicing [skip, skip + limit) never drops smaller tables.
+    const windowSize = Math.min(skip + limit, 500);
     const [countResults, pagedResults] = await Promise.all([
       Promise.all(types.map(type => this.countType(type, filter))),
-      Promise.all(types.map(type => this.queryType(type, filter, skip, limit))),
+      Promise.all(types.map(type => this.queryType(type, filter, 0, windowSize))),
     ]);
 
     const total = countResults.reduce((s, c) => s + c, 0);
@@ -78,13 +111,12 @@ export class AdminService {
       results.push(...pagedResults[i].map(r => ({ ...r, _type: types[i] })));
     }
 
-    // Sort combined results by createdAt desc
     results.sort((a: any, b: any) =>
       new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     );
 
     return {
-      data: results.slice(0, limit),
+      data: results.slice(skip, skip + limit),
       page,
       limit,
       total,
@@ -878,20 +910,26 @@ export class AdminService {
       distributorsByState,
       lgaCoordinatorsByState,
       wardAgentsByState,
+      agroDealersByState,
+      offTakersByState,
     ] = await Promise.all([
       this.prisma.farmer.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
       this.prisma.distributor.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
       this.prisma.lgaCoordinator.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
       this.prisma.wardAgent.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
+      this.prisma.agroDealer.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
+      this.prisma.offTaker.groupBy({ by: ['state'], _count: { _all: true }, orderBy: { _count: { state: 'desc' } }, take: 10 }),
     ]);
 
     // Registration type totals for ratio donut chart
-    const [farmers, suppliers, distributors, lgaCoordinators, wardAgents] = await Promise.all([
+    const [farmers, suppliers, distributors, lgaCoordinators, wardAgents, agroDealers, offTakers] = await Promise.all([
       this.prisma.farmer.count(),
       this.prisma.supplier.count(),
       this.prisma.distributor.count(),
       this.prisma.lgaCoordinator.count(),
       this.prisma.wardAgent.count(),
+      this.prisma.agroDealer.count(),
+      this.prisma.offTaker.count(),
     ]);
 
     return {
@@ -900,6 +938,8 @@ export class AdminService {
         distributors: distributorsByState.map(r => ({ state: r.state, count: r._count._all })),
         lgaCoordinators: lgaCoordinatorsByState.map(r => ({ state: r.state, count: r._count._all })),
         wardAgents: wardAgentsByState.map(r => ({ state: r.state, count: r._count._all })),
+        agroDealers: agroDealersByState.map(r => ({ state: r.state, count: r._count._all })),
+        offTakers: offTakersByState.map(r => ({ state: r.state, count: r._count._all })),
       },
       typeRatio: [
         { name: 'Farmers', value: farmers, color: '#10b981' },
@@ -907,6 +947,8 @@ export class AdminService {
         { name: 'Distributors', value: distributors, color: '#f59e0b' },
         { name: 'LGA Coordinators', value: lgaCoordinators, color: '#8b5cf6' },
         { name: 'Ward Agents', value: wardAgents, color: '#0284c7' },
+        { name: 'Agro-Dealers', value: agroDealers, color: '#0d9488' },
+        { name: 'Off-Takers', value: offTakers, color: '#e11d48' },
       ],
     };
   }

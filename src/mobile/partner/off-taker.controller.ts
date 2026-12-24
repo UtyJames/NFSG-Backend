@@ -65,7 +65,9 @@ export class OffTakerController {
   }
 
   @Get('procurement-requests')
-  @ApiOperation({ summary: 'List Off-Taker procurement requests (approved accounts only)' })
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
+  @ApiOperation({ summary: 'List Off-Taker procurement requests' })
   listRequests(@CurrentMobileAccount() account: AuthedMobileAccount) {
     return this.partnerService.listProcurementRequests(account);
   }
@@ -76,13 +78,23 @@ export class OffTakerController {
     return this.partnerService.createProcurementRequest(account, body);
   }
 
+  @Patch('procurement-requests/:id/cancel')
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
+  @ApiOperation({ summary: 'Cancel an active procurement request' })
+  cancelRequest(@CurrentMobileAccount() account: AuthedMobileAccount, @Param('id') id: string) {
+    return this.partnerService.cancelProcurementRequest(account, id);
+  }
+
   @Post('procurement-requests/:id/retry-email')
   retryEmail(@CurrentMobileAccount() account: AuthedMobileAccount, @Param('id') id: string) {
     return this.partnerService.retryProcurementEmail(account, id);
   }
 
   @Get('dashboard')
-  @ApiOperation({ summary: 'Operational dashboard for approved Off-Takers' })
+  @AllowPendingAccount()
+  @AllowIncompleteOnboarding()
+  @ApiOperation({ summary: 'Operational dashboard for Off-Takers' })
   dashboard(@CurrentMobileAccount() account: AuthedMobileAccount) {
     return this.partnerService.getOffTakerDashboard(account);
   }

@@ -311,24 +311,160 @@ export class PartnerService {
     return { agroDealer: updated, session: await buildSession(this.prisma, refreshedAccount) };
   }
 
+  private readCatalog(raw: unknown): Array<{
+    id: string;
+    name: string;
+    category: string;
+    unit: string;
+    priceNgn: number;
+    stockQty: number;
+    inStock: boolean;
+    description: string | null;
+    updatedAt: string;
+  }> {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item): item is any => !!item && typeof item === 'object' && typeof item.id === 'string');
+  }
+
+  async listAgroDealerCatalog(account: AuthedMobileAccount) {
+    if (!account.agroDealer) throw new ForbiddenException('Agro-Dealer profile not linked');
+    const dealer = await this.prisma.agroDealer.findUniqueOrThrow({
+      where: { id: account.agroDealer.id },
+      select: { catalogItems: true },
+    });
+    return { items: this.readCatalog(dealer.catalogItems) };
+  }
+
+  async addAgroDealerCatalogItem(account: AuthedMobileAccount, body: Record<string, any>) {
+    if (!account.agroDealer) throw new ForbiddenException('Agro-Dealer profile not linked');
+    const name = String(body.name || '').trim();
+    const category = String(body.category || 'Seeds').trim();
+    const unit = String(body.unit || 'Bag').trim();
+    const priceNgn = Number(body.priceNgn);
+    const stockQty = body.stockQty != null && body.stockQty !== '' ? Math.max(0, Number(body.stockQty)) : 0;
+    if (!name || !Number.isFinite(priceNgn) || priceNgn < 0) {
+      throw new BadRequestException('Product name and valid price (NGN) are required.');
+    }
+
+    const dealer = await this.prisma.agroDealer.findUniqueOrThrow({
+      where: { id: account.agroDealer.id },
+      select: { catalogItems: true, productCategories: true },
+    });
+    const items = this.readCatalog(dealer.catalogItems);
+    const created = {
+      id: `cat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name,
+      category,
+      unit,
+      priceNgn: Math.round(priceNgn),
+      stockQty: Number.isFinite(stockQty) ? stockQty : 0,
+      inStock: body.inStock !== false,
+      description: body.description ? String(body.description).trim() : null,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextItems = [created, ...items];
+    const nextCategories = Array.from(new Set([...(dealer.productCategories || []), category]));
+
+    await this.prisma.agroDealer.update({
+      where: { id: account.agroDealer.id },
+      data: {
+        catalogItems: nextItems as unknown as Prisma.InputJsonValue,
+        productCategories: nextCategories,
+      },
+    });
+    return { item: created, items: nextItems };
+  }
+
+  async updateAgroDealerCatalogItem(
+    account: AuthedMobileAccount,
+    itemId: string,
+    body: Record<string, any>,
+  ) {
+    if (!account.agroDealer) throw new ForbiddenException('Agro-Dealer profile not linked');
+    const dealer = await this.prisma.agroDealer.findUniqueOrThrow({
+      where: { id: account.agroDealer.id },
+      select: { catalogItems: true },
+    });
+    const items = this.readCatalog(dealer.catalogItems);
+    const idx = items.findIndex((i) => i.id === itemId);
+    if (idx === -1) throw new NotFoundException('Catalog item not found');
+
+    const prev = items[idx];
+    const nextPrice = body.priceNgn !== undefined ? Number(body.priceNgn) : prev.priceNgn;
+    const nextQty = body.stockQty !== undefined ? Number(body.stockQty) : prev.stockQty;
+    const updated = {
+      ...prev,
+      name: body.name !== undefined ? String(body.name).trim() || prev.name : prev.name,
+      category: body.category !== undefined ? String(body.category).trim() || prev.category : prev.category,
+      unit: body.unit !== undefined ? String(body.unit).trim() || prev.unit : prev.unit,
+      priceNgn: Number.isFinite(nextPrice) && nextPrice >= 0 ? Math.round(nextPrice) : prev.priceNgn,
+      stockQty: Number.isFinite(nextQty) && nextQty >= 0 ? nextQty : prev.stockQty,
+      inStock: body.inStock !== undefined ? Boolean(body.inStock) : prev.inStock,
+      description:
+        body.description !== undefined
+          ? String(body.description || '').trim() || null
+          : prev.description,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextItems = [...items];
+    nextItems[idx] = updated;
+    await this.prisma.agroDealer.update({
+      where: { id: account.agroDealer.id },
+      data: { catalogItems: nextItems as unknown as Prisma.InputJsonValue },
+    });
+    return { item: updated, items: nextItems };
+  }
+
+  async deleteAgroDealerCatalogItem(account: AuthedMobileAccount, itemId: string) {
+    if (!account.agroDealer) throw new ForbiddenException('Agro-Dealer profile not linked');
+    const dealer = await this.prisma.agroDealer.findUniqueOrThrow({
+      where: { id: account.agroDealer.id },
+      select: { catalogItems: true },
+    });
+    const items = this.readCatalog(dealer.catalogItems);
+    const nextItems = items.filter((i) => i.id !== itemId);
+    if (nextItems.length === items.length) throw new NotFoundException('Catalog item not found');
+    await this.prisma.agroDealer.update({
+      where: { id: account.agroDealer.id },
+      data: { catalogItems: nextItems as unknown as Prisma.InputJsonValue },
+    });
+    return { success: true, items: nextItems };
+  }
+
   async getAgroDealerDashboard(account: AuthedMobileAccount) {
     if (!account.agroDealer) throw new ForbiddenException('Agro-Dealer profile not linked');
-    const a = account.agroDealer;
+    const a = await this.prisma.agroDealer.findUniqueOrThrow({
+      where: { id: account.agroDealer.id },
+    });
+    const catalog = this.readCatalog(a.catalogItems);
     const [stateFarmers, lgaFarmers, announcements] = await Promise.all([
-      this.prisma.farmer.count({ where: { state: ieq(a.state || ''), status: 'APPROVED' } }),
-      this.prisma.farmer.count({ where: { state: ieq(a.state || ''), lga: ieq(a.lga || ''), status: 'APPROVED' } }),
+      a.state
+        ? this.prisma.farmer.count({ where: { state: ieq(a.state), status: 'APPROVED' } })
+        : Promise.resolve(0),
+      a.state && a.lga
+        ? this.prisma.farmer.count({ where: { state: ieq(a.state), lga: ieq(a.lga), status: 'APPROVED' } })
+        : Promise.resolve(0),
       this.prisma.announcement.findMany({
-        where: { isPublished: true },
+        where: {
+          isPublished: true,
+          OR: [
+            { targetRoles: { has: 'AGRO_DEALER' } },
+            { targetRoles: { has: 'ALL' } },
+          ],
+        },
         orderBy: { publishedAt: 'desc' },
-        take: 5,
-        select: { id: true, title: true, summary: true, category: true, publishedAt: true },
+        take: 6,
+        select: { id: true, title: true, summary: true, category: true, imageUrl: true, publishedAt: true },
       }),
     ]);
 
     return {
       profile: a,
+      catalog,
       metrics: {
         categoriesCount: a.productCategories.length,
+        catalogCount: catalog.length,
+        inStockCount: catalog.filter((c) => c.inStock).length,
         lgaFarmers,
         stateFarmers,
       },
@@ -626,6 +762,22 @@ export class PartnerService {
     return { request: updated, emailDelivered: mailRes.ok };
   }
 
+  async cancelProcurementRequest(account: AuthedMobileAccount, requestId: string) {
+    if (!account.offTaker) throw new ForbiddenException('Off-Taker profile not linked');
+    const existing = await this.prisma.procurementRequest.findUnique({ where: { id: requestId } });
+    if (!existing) throw new NotFoundException('Procurement request not found');
+    if (existing.offTakerId !== account.offTaker.id) throw new ForbiddenException('Access denied');
+    if (existing.status === 'FULFILLED') {
+      throw new BadRequestException('Fulfilled requests cannot be cancelled.');
+    }
+    const updated = await this.prisma.procurementRequest.update({
+      where: { id: requestId },
+      data: { status: 'CANCELLED' },
+      include: { warehouse: true },
+    });
+    return { request: updated };
+  }
+
   async getOffTakerDashboard(account: AuthedMobileAccount) {
     if (!account.offTaker) throw new ForbiddenException('Off-Taker profile not linked');
     const [offTaker, announcements] = await Promise.all([
@@ -638,10 +790,16 @@ export class PartnerService {
         },
       }),
       this.prisma.announcement.findMany({
-        where: { isPublished: true },
+        where: {
+          isPublished: true,
+          OR: [
+            { targetRoles: { has: 'OFF_TAKER' } },
+            { targetRoles: { has: 'ALL' } },
+          ],
+        },
         orderBy: { publishedAt: 'desc' },
-        take: 5,
-        select: { id: true, title: true, summary: true, category: true, publishedAt: true },
+        take: 6,
+        select: { id: true, title: true, summary: true, category: true, imageUrl: true, publishedAt: true },
       }),
     ]);
 
