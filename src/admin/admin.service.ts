@@ -940,16 +940,18 @@ export class AdminService {
 
   async reviewFarmerCredential(
     farmerId: string,
-    body: { field: 'nin' | 'bvn' | 'email' | 'claim'; decision: 'VERIFIED' | 'REJECTED' | 'PENDING'; note?: string },
+    body: { field: 'nin' | 'bvn' | 'email' | 'claim'; decision: 'VERIFIED' | 'REJECTED' | 'FAILED' | 'PENDING'; note?: string },
   ) {
     const field = body?.field;
-    const decision = body?.decision;
+    const rawDecision = body?.decision;
     if (!['nin', 'bvn', 'email', 'claim'].includes(field)) {
       throw new BadRequestException('Credential field must be "nin", "bvn", "email", or "claim"');
     }
-    if (!['VERIFIED', 'REJECTED', 'PENDING'].includes(decision)) {
-      throw new BadRequestException('Decision must be VERIFIED, REJECTED, or PENDING');
+    if (!['VERIFIED', 'REJECTED', 'FAILED', 'PENDING'].includes(rawDecision)) {
+      throw new BadRequestException('Decision must be VERIFIED, REJECTED, FAILED, or PENDING');
     }
+    const isRejected = rawDecision === 'REJECTED' || rawDecision === 'FAILED';
+    const decision = isRejected ? 'REJECTED' : rawDecision;
 
     const farmer = await this.prisma.farmer.findUnique({
       where: { id: farmerId },
@@ -1023,12 +1025,13 @@ export class AdminService {
       throw new BadRequestException('Cannot approve BVN because no BVN has been submitted by this farmer.');
     }
 
+    const identityDecision = isRejected ? 'FAILED' : decision;
     const data: Record<string, any> =
       field === 'nin'
-        ? { ninStatus: decision }
+        ? { ninStatus: identityDecision }
         : field === 'bvn'
-          ? { bvnStatus: decision }
-          : { claimStatus: decision === 'PENDING' ? 'PENDING_REVIEW' : decision };
+          ? { bvnStatus: identityDecision }
+          : { claimStatus: decision === 'VERIFIED' ? 'VERIFIED' : isRejected ? 'NONE' : 'PENDING_ADMIN' };
 
     const updatedAccount = await this.prisma.mobileAccount.update({
       where: { id: farmer.mobileAccount.id },

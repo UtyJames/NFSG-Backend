@@ -69,7 +69,7 @@ export class AdminController {
   @ApiOperation({ summary: 'Independently approve, reject, or reset farmer NIN, BVN, email, or record-claim credentials' })
   reviewFarmerCredential(
     @Param('id') id: string,
-    @Body() body: { field: 'nin' | 'bvn' | 'email' | 'claim'; decision: 'VERIFIED' | 'REJECTED' | 'PENDING'; note?: string },
+    @Body() body: { field: 'nin' | 'bvn' | 'email' | 'claim'; decision: 'VERIFIED' | 'REJECTED' | 'FAILED' | 'PENDING'; note?: string },
     @CurrentUser() user: Partial<AdminUser>,
   ) {
     if (!user || (user.role !== AdminRole.SUPER_ADMIN && user.role !== AdminRole.STAFF)) {
