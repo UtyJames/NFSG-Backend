@@ -59,6 +59,15 @@ export interface SafePublicProfile {
   state: string | null;
   lga: string | null;
   ward: string | null;
+  address?: string | null;
+  farms?: {
+    id: string;
+    name: string;
+    commodity: string;
+    address: string | null;
+    areaHa: number | null;
+    status: string;
+  }[];
   summaryItems: { label: string; value: string }[];
   canMessage: boolean;
   canCall: boolean;
@@ -1323,6 +1332,23 @@ export class MessagingPermissionService {
         include: {
           mobileAccount: { select: { id: true, avatarUrl: true, dashboardPrefs: true } },
           agentAssignment: { select: { wardAgentId: true, wardAgent: { select: { fullName: true } } } },
+          farms: {
+            orderBy: [{ isPrimary: 'desc' }, { createdAt: 'desc' }],
+            take: 15,
+            select: {
+              id: true,
+              name: true,
+              commodity: true,
+              address: true,
+              ward: true,
+              lga: true,
+              state: true,
+              declaredAreaHa: true,
+              measuredAreaHa: true,
+              verifiedAreaHa: true,
+              status: true,
+            },
+          },
           _count: { select: { farms: true } },
         },
       });
@@ -1368,6 +1394,21 @@ export class MessagingPermissionService {
       }
 
       const canInitiate = !isSelf && (isAdmin || sameLgaAsAgent || sameLgaAsCoord || explicitForAgent);
+      const rawFarmSize = (f.farmSize || '').trim();
+      const formattedFarmSize = rawFarmSize
+        ? /\b(ha|hectare|hectares|acre|acres)\b/i.test(rawFarmSize)
+          ? rawFarmSize
+          : `${rawFarmSize} ha`
+        : 'Not specified';
+      const farmAddress = f.farms.find((fm) => fm.address?.trim())?.address?.trim() || null;
+      const fallbackAddress = [
+        f.ward ? `${f.ward} Ward` : null,
+        f.lga ? `${f.lga} LGA` : null,
+        f.state || null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const primaryAddress = farmAddress || fallbackAddress || null;
 
       return {
         entityType: 'FARMER',
@@ -1382,11 +1423,26 @@ export class MessagingPermissionService {
         state: f.state,
         lga: f.lga,
         ward: f.ward,
+        address: primaryAddress,
+        farms: f.farms.map((fm) => ({
+          id: fm.id,
+          name: fm.name,
+          commodity: fm.commodity,
+          address:
+            fm.address?.trim() ||
+            [fm.ward ? `${fm.ward} Ward` : null, fm.lga || null, fm.state || null]
+              .filter(Boolean)
+              .join(', ') ||
+            null,
+          areaHa: fm.verifiedAreaHa ?? fm.measuredAreaHa ?? fm.declaredAreaHa ?? null,
+          status: fm.status,
+        })),
         summaryItems: [
           { label: 'Member ID', value: f.memberId },
           { label: 'Primary Commodity', value: f.commodity },
-          { label: 'Declared Farm Size', value: `${f.farmSize} ha` },
+          { label: 'Declared Farm Size', value: formattedFarmSize },
           { label: 'Mapped Plots', value: String(f._count.farms) },
+          ...(primaryAddress ? [{ label: 'Address', value: primaryAddress }] : []),
           { label: 'Location', value: `${f.ward} Ward, ${f.lga}, ${f.state}` },
           ...(f.farmersAssociation ? [{ label: 'Cooperative', value: f.farmersAssociation }] : []),
           ...(f.agentAssignment?.wardAgent
