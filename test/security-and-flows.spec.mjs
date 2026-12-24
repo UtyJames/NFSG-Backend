@@ -209,4 +209,9 @@ test('Critical controllers maintain rate limiting, RBAC, and header sanitization
   const fieldCtrl = read('src/mobile/field/field.controller.ts');
   assert.doesNotMatch(fieldCtrl, /@AllowPendingAccount\(\)\s*@Post\('assignments'\)/);
   assert.doesNotMatch(fieldCtrl, /@AllowPendingAccount\(\)\s*@Patch\('assignments\/:id\/approve-close'\)/);
+  // Independent farmer credential approval endpoint & verified NIN/BVN edit lock
+  assert.match(read('src/admin/admin.controller.ts'), /@Patch\('registrations\/farmer\/:id\/credentials'\)/);
+  const farmerSvc = read('src/mobile/farmer/mobile-farmer.service.ts');
+  assert.match(farmerSvc, /account\.ninStatus === 'VERIFIED'/);
+  assert.match(farmerSvc, /account\.bvnStatus === 'VERIFIED'/);
 });

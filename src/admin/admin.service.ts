@@ -665,6 +665,7 @@ export class AdminService {
       ninStatus: true,
       bvnStatus: true,
       bvnLast4: true,
+      claimStatus: true,
       lastLoginAt: true,
     } as const;
 
@@ -933,6 +934,152 @@ export class AdminService {
     }
 
     return { ...(record as object), _type: type };
+  }
+
+  // ------- Independent Farmer Credential Verification (NIN / BVN / Email / Claim) ----------
+
+  async reviewFarmerCredential(
+    farmerId: string,
+    body: { field: 'nin' | 'bvn' | 'email' | 'claim'; decision: 'VERIFIED' | 'REJECTED' | 'PENDING'; note?: string },
+  ) {
+    const field = body?.field;
+    const decision = body?.decision;
+    if (!['nin', 'bvn', 'email', 'claim'].includes(field)) {
+      throw new BadRequestException('Credential field must be "nin", "bvn", "email", or "claim"');
+    }
+    if (!['VERIFIED', 'REJECTED', 'PENDING'].includes(decision)) {
+      throw new BadRequestException('Decision must be VERIFIED, REJECTED, or PENDING');
+    }
+
+    const farmer = await this.prisma.farmer.findUnique({
+      where: { id: farmerId },
+      include: {
+        mobileAccount: {
+          select: {
+            id: true,
+            ninStatus: true,
+            bvnStatus: true,
+            bvnLast4: true,
+            claimStatus: true,
+            status: true,
+            avatarUrl: true,
+            emailVerifiedAt: true,
+            lastLoginAt: true,
+          },
+        },
+      },
+    });
+    if (!farmer) throw new NotFoundException('Farmer not found');
+
+    if (field === 'email') {
+      if (!farmer.email && !farmer.mobileAccount?.id && decision === 'VERIFIED') {
+        throw new BadRequestException('Cannot verify email because no email is on file for this farmer.');
+      }
+      const nextVerifiedAt = decision === 'VERIFIED' ? new Date() : null;
+      await this.prisma.farmer.update({
+        where: { id: farmer.id },
+        data: { emailVerifiedAt: nextVerifiedAt },
+      });
+      let updatedAccount: any = null;
+      if (farmer.mobileAccount) {
+        updatedAccount = await this.prisma.mobileAccount.update({
+          where: { id: farmer.mobileAccount.id },
+          data: { emailVerifiedAt: nextVerifiedAt },
+          select: {
+            id: true,
+            avatarUrl: true,
+            status: true,
+            emailVerifiedAt: true,
+            onboardingCompletedAt: true,
+            phoneNumber: true,
+            email: true,
+            ninStatus: true,
+            bvnStatus: true,
+            bvnLast4: true,
+            claimStatus: true,
+            lastLoginAt: true,
+          },
+        });
+      }
+      return {
+        farmerId: farmer.id,
+        field,
+        decision,
+        emailVerifiedAt: nextVerifiedAt,
+        mobileAccount: updatedAccount,
+      };
+    }
+
+    if (!farmer.mobileAccount) {
+      throw new BadRequestException(
+        'This farmer has not linked a mobile account yet; credential verification status is stored once they sign in on the app.',
+      );
+    }
+
+    if (field === 'nin' && !farmer.nin && decision === 'VERIFIED') {
+      throw new BadRequestException('Cannot approve NIN because no NIN has been submitted by this farmer.');
+    }
+    if (field === 'bvn' && !farmer.mobileAccount.bvnLast4 && decision === 'VERIFIED') {
+      throw new BadRequestException('Cannot approve BVN because no BVN has been submitted by this farmer.');
+    }
+
+    const data: Record<string, any> =
+      field === 'nin'
+        ? { ninStatus: decision }
+        : field === 'bvn'
+          ? { bvnStatus: decision }
+          : { claimStatus: decision === 'PENDING' ? 'PENDING_REVIEW' : decision };
+
+    const updatedAccount = await this.prisma.mobileAccount.update({
+      where: { id: farmer.mobileAccount.id },
+      data,
+      select: {
+        id: true,
+        avatarUrl: true,
+        status: true,
+        emailVerifiedAt: true,
+        onboardingCompletedAt: true,
+        phoneNumber: true,
+        email: true,
+        ninStatus: true,
+        bvnStatus: true,
+        bvnLast4: true,
+        claimStatus: true,
+        lastLoginAt: true,
+      },
+    });
+
+    const label = field === 'claim' ? 'Account Claim' : field.toUpperCase();
+    const noteText = body.note?.trim() ? ` ${body.note.trim()}` : '';
+    const title =
+      decision === 'VERIFIED'
+        ? `${label} Verified`
+        : decision === 'REJECTED'
+          ? `${label} Needs Attention`
+          : `${label} Under Review`;
+    const notifBody =
+      decision === 'VERIFIED'
+        ? `Your ${label} has been approved by NFSG and locked on your profile.`
+        : decision === 'REJECTED'
+          ? `Your ${label} could not be verified. Please edit and resubmit it in Complete Profile.${noteText}`
+          : `Your ${label} status was moved back to Pending Review.${noteText}`;
+
+    await this.prisma.mobileNotification.create({
+      data: {
+        accountId: farmer.mobileAccount.id,
+        title,
+        body: notifBody,
+        type: 'IDENTITY_REVIEW',
+        data: { field, decision, note: body.note?.trim() || null },
+      },
+    });
+
+    return {
+      farmerId: farmer.id,
+      field,
+      decision,
+      mobileAccount: updatedAccount,
+    };
   }
 
   // ------- Update Registration Fields (Super Admin Edit) -------------------

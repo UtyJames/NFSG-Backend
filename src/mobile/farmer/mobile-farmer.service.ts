@@ -116,26 +116,32 @@ export class MobileFarmerService {
   }
 
   /**
-   * NIN submission. No identity provider (NIMC / Dojah / Prembly etc.) is integrated yet,
-   * so the status becomes PENDING until a provider adapter or NFSG staff confirms it.
+   * NIN submission. Once VERIFIED by NFSG admin, it is permanently locked.
+   * While NOT_SUBMITTED, PENDING, or REJECTED, the farmer can edit and resubmit.
    */
   async submitNin(account: AuthedMobileAccount, nin: string) {
     const f = this.requireFarmer(account);
-    if (f.nin && f.nin !== nin) {
-      throw new BadRequestException('This NIN does not match the one on your registration. Contact NFSG support.');
+    if (account.ninStatus === 'VERIFIED') {
+      throw new ForbiddenException('Your NIN has already been verified and can no longer be edited.');
     }
-    if (!f.nin) await this.prisma.farmer.update({ where: { id: f.id }, data: { nin } });
+    await this.prisma.farmer.update({ where: { id: f.id }, data: { nin } });
     const updated = await this.prisma.mobileAccount.update({
       where: { id: account.id },
-      data: { ninStatus: account.ninStatus === 'VERIFIED' ? 'VERIFIED' : 'PENDING' },
+      data: { ninStatus: 'PENDING' },
       include: mobileAccountInclude,
     });
     return { status: updated.ninStatus, provider: 'NOT_CONFIGURED', session: await buildSession(this.prisma, updated) };
   }
 
-  /** BVN is never stored in clear text; only a keyed hash + last 4 digits. */
+  /**
+   * BVN is never stored in clear text; only a keyed hash + last 4 digits.
+   * Once VERIFIED by NFSG admin, it is locked; while PENDING or REJECTED, the farmer can edit and resubmit.
+   */
   async submitBvn(account: AuthedMobileAccount, bvn: string) {
     this.requireFarmer(account);
+    if (account.bvnStatus === 'VERIFIED') {
+      throw new ForbiddenException('Your BVN has already been verified and can no longer be edited.');
+    }
     const bvnHash = createHmac('sha256', this.tokens.otpPepper).update(`bvn:${bvn}`).digest('hex');
     const updated = await this.prisma.mobileAccount.update({
       where: { id: account.id },

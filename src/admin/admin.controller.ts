@@ -65,6 +65,19 @@ export class AdminController {
     return this.adminService.updateStatus(type, id, body);
   }
 
+  @Patch('registrations/farmer/:id/credentials')
+  @ApiOperation({ summary: 'Independently approve, reject, or reset farmer NIN, BVN, email, or record-claim credentials' })
+  reviewFarmerCredential(
+    @Param('id') id: string,
+    @Body() body: { field: 'nin' | 'bvn' | 'email' | 'claim'; decision: 'VERIFIED' | 'REJECTED' | 'PENDING'; note?: string },
+    @CurrentUser() user: Partial<AdminUser>,
+  ) {
+    if (!user || (user.role !== AdminRole.SUPER_ADMIN && user.role !== AdminRole.STAFF)) {
+      throw new ForbiddenException('Admin privileges required');
+    }
+    return this.adminService.reviewFarmerCredential(id, body);
+  }
+
   @Get('supplier-products')
   @ApiOperation({ summary: 'List supplier products for separate product approval' })
   listSupplierProducts(
