@@ -13,6 +13,7 @@ const { resolveSafeUploadExt } = require(path.join(ROOT, 'dist/upload/upload.ser
 const { HttpExceptionFilter } = require(path.join(ROOT, 'dist/common/filters/http-exception.filter.js'));
 const { buildAllowedOrigins, isAllowedOrigin } = require(path.join(ROOT, 'dist/main.js'));
 const { authoritativeRole, effectiveStatus } = require(path.join(ROOT, 'dist/mobile/common/mobile-auth.guard.js'));
+const { resolveStaticOtpOverride } = require(path.join(ROOT, 'dist/mobile/auth/mobile-auth.service.js'));
 const { BadRequestException, HttpException, HttpStatus } = require('@nestjs/common');
 
 // ── 1. Rate Limit Guard ───────────────────────────────────────────────────
@@ -214,4 +215,39 @@ test('Critical controllers maintain rate limiting, RBAC, and header sanitization
   const farmerSvc = read('src/mobile/farmer/mobile-farmer.service.ts');
   assert.match(farmerSvc, /account\.ninStatus === 'VERIFIED'/);
   assert.match(farmerSvc, /account\.bvnStatus === 'VERIFIED'/);
+});
+
+// ── 7. Single-Account Play Store Reviewer OTP Override Guardrail ──────────
+test('resolveStaticOtpOverride is strictly limited to configured PLAY_REVIEWER_EMAIL in production', () => {
+  const prevNode = process.env.NODE_ENV;
+  const prevDemo = process.env.MOBILE_DEMO_BYPASS_ENABLED;
+  const prevEmail = process.env.PLAY_REVIEWER_EMAIL;
+  const prevOtp = process.env.PLAY_REVIEWER_OTP;
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.MOBILE_DEMO_BYPASS_ENABLED;
+    delete process.env.PLAY_REVIEWER_EMAIL;
+    delete process.env.PLAY_REVIEWER_OTP;
+
+    // Disabled by default in production
+    assert.equal(resolveStaticOtpOverride('demo.investor@nfsg.org.ng', 'demo.investor@nfsg.org.ng'), null);
+    assert.equal(resolveStaticOtpOverride('reviewer@farmerssupportgroup.com', null), null);
+
+    // Enabled ONLY for the exact configured reviewer email + 6-digit OTP
+    process.env.PLAY_REVIEWER_EMAIL = 'playreview@farmerssupportgroup.com';
+    process.env.PLAY_REVIEWER_OTP = '739204';
+    assert.equal(resolveStaticOtpOverride('playreview@farmerssupportgroup.com', null), '739204');
+    assert.equal(resolveStaticOtpOverride('PLAYREVIEW@FARMERSSUPPORTGROUP.COM', null), '739204');
+    assert.equal(resolveStaticOtpOverride('other@farmerssupportgroup.com', 'other@farmerssupportgroup.com'), null);
+    assert.equal(resolveStaticOtpOverride('demo.investor@nfsg.org.ng', 'demo.investor@nfsg.org.ng'), null);
+
+    // Non-6-digit OTP must be rejected
+    process.env.PLAY_REVIEWER_OTP = '1234';
+    assert.equal(resolveStaticOtpOverride('playreview@farmerssupportgroup.com', null), null);
+  } finally {
+    process.env.NODE_ENV = prevNode;
+    if (prevDemo === undefined) delete process.env.MOBILE_DEMO_BYPASS_ENABLED; else process.env.MOBILE_DEMO_BYPASS_ENABLED = prevDemo;
+    if (prevEmail === undefined) delete process.env.PLAY_REVIEWER_EMAIL; else process.env.PLAY_REVIEWER_EMAIL = prevEmail;
+    if (prevOtp === undefined) delete process.env.PLAY_REVIEWER_OTP; else process.env.PLAY_REVIEWER_OTP = prevOtp;
+  }
 });

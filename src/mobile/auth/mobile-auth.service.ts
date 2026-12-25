@@ -49,14 +49,38 @@ const DEMO_BYPASS_PHONE = '+2348030002468';
 const DEMO_BYPASS_EMAIL = 'demo.investor@nfsg.org.ng';
 const DEMO_BYPASS_CODE = '246810';
 
-function isDemoBypassCredential(identifier?: string | null, email?: string | null): boolean {
-  // Never permit a static OTP bypass in production unless explicitly enabled for store review
-  if (process.env.NODE_ENV === 'production' && process.env.MOBILE_DEMO_BYPASS_ENABLED !== 'true') {
-    return false;
-  }
+/**
+ * Returns a fixed 6-digit OTP ONLY for:
+ * 1) A single explicit Play Store / App Store reviewer account configured via
+ *    PLAY_REVIEWER_EMAIL + PLAY_REVIEWER_OTP (strictly 6 digits) in server env vars; OR
+ * 2) The non-production demo account (or when MOBILE_DEMO_BYPASS_ENABLED=true).
+ * Returns null for all regular users.
+ */
+export function resolveStaticOtpOverride(identifier?: string | null, email?: string | null): string | null {
   const idClean = (identifier || '').trim().toLowerCase();
   const emClean = (email || '').trim().toLowerCase();
-  return idClean === DEMO_BYPASS_PHONE || idClean === DEMO_BYPASS_EMAIL || emClean === DEMO_BYPASS_EMAIL;
+
+  const reviewerEmail = (process.env.PLAY_REVIEWER_EMAIL || '').trim().toLowerCase();
+  const reviewerOtp = (process.env.PLAY_REVIEWER_OTP || '').trim();
+  if (
+    reviewerEmail &&
+    /^\d{6}$/.test(reviewerOtp) &&
+    (idClean === reviewerEmail || emClean === reviewerEmail)
+  ) {
+    return reviewerOtp;
+  }
+
+  if (process.env.NODE_ENV === 'production' && process.env.MOBILE_DEMO_BYPASS_ENABLED !== 'true') {
+    return null;
+  }
+  if (idClean === DEMO_BYPASS_PHONE || idClean === DEMO_BYPASS_EMAIL || emClean === DEMO_BYPASS_EMAIL) {
+    return DEMO_BYPASS_CODE;
+  }
+  return null;
+}
+
+function isDemoBypassCredential(identifier?: string | null, email?: string | null): boolean {
+  return resolveStaticOtpOverride(identifier, email) !== null;
 }
 
 type FarmerMatch = Pick<
@@ -623,7 +647,8 @@ export class MobileAuthService {
       },
       orderBy: { lastSentAt: 'desc' },
     });
-    const isDemoBypass = isDemoBypassCredential(identifier, email);
+    const staticOverrideCode = resolveStaticOtpOverride(identifier, email);
+    const isDemoBypass = staticOverrideCode !== null;
     const sends = recent.reduce((s, c) => s + c.sendCount, 0);
     if (!isDemoBypass && sends >= maxSends) {
       throw new HttpException('Too many codes requested. Please try again in an hour.', HttpStatus.TOO_MANY_REQUESTS);
@@ -644,7 +669,7 @@ export class MobileAuthService {
       data: { consumedAt: new Date() },
     });
 
-    let code = isDemoBypass ? DEMO_BYPASS_CODE : randomInt(0, 1_000_000).toString().padStart(6, '0');
+    let code = staticOverrideCode ?? randomInt(0, 1_000_000).toString().padStart(6, '0');
     const challenge = await this.prisma.mobileOtpChallenge.create({
       data: {
         identifierType,
